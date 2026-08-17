@@ -1,0 +1,10 @@
+# D3 — D1 + cycle: invent odds, then recover evens from those odds.
+
+_base_: deep_interp_rx128_256.yaml
+
+loss:
+  w_cycle: 0.25
+
+runtime:
+  out_dir: runs/deep_interp_rx128_256_cycle
+  wandb_run: rx128_256_ssdu_cycle

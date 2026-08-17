@@ -1,0 +1,18 @@
+# W-CBADL backbone + random-mask training (same harness / metrics as randmask).
+#
+# Hypothesis: Haar multi-scale + CBAM beats the dilated encoder/decoder on Immersion UT,
+# under the same random AFE-legal mask recipe that already won on robustness.
+#
+# Control: configs/deep_interp_rx96a_randmask.yaml (identical except net.arch).
+# Score: rf_nmse_missing + phase vs nearest_neighbor on pinned rx96a; also check random_mask row.
+#
+#   python scripts/train.py --config configs/deep_interp_rx96a_randmask_wcbadl.yaml \
+#     --set runtime.wandb=true runtime.wandb_project=chanrec
+
+_base_: deep_interp_rx96a_randmask.yaml
+
+net:
+  arch: wcbadl
+
+runtime:
+  out_dir: runs/deep_interp_rx96a_randmask_wcbadl

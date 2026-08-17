@@ -1,0 +1,35 @@
+# Channel keep-patterns on the stored 128-grid (indices 0..127).
+# Supervised trainers apply these masks to base_128 IQ at load time.
+
+n_channels: 128
+
+tasks:
+  rx64_to_128:
+    description: "Keep every other channel (64 of 128)"
+    keep_count: 64
+    rule: "n % 2 == 0"
+
+  rx96a_to_128:
+    description: "Drop every 4th channel (keep n % 4 != 3) → 96 of 128"
+    keep_count: 96
+    rule: "n % 4 != 3"
+
+  rx96b_to_128:
+    description: "Drop every 4th channel offset (keep n % 4 != 1) → 96 of 128"
+    keep_count: 96
+    rule: "n % 4 != 1"
+
+  # Unsupervised densify: measured 128 live on even slots of a 256 aperture.
+  # Dataset loads 128-ch zarr and scatters onto n_channels=256.
+  rx128_to_256:
+    description: "128 measured → 256 grid (keep even indices; fill odds)"
+    n_channels: 256
+    keep_count: 128
+    rule: "n % 2 == 0"
+    source_channels: 128
+
+# Full aperture base used for unsupervised 128→256 (masking at train time).
+rx128_base:
+  description: "Full stored 128-channel IQ"
+  keep_count: 128
+  rule: "True"

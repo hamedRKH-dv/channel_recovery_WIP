@@ -1,0 +1,9 @@
+numpy>=1.24,<2.0
+zarr>=2.16,<3
+numcodecs>=0.11
+PyYAML>=6.0
+
+# Optional but strongly recommended: JIT-compiles the interpolation kernels.
+# Falls back to a pure-NumPy implementation automatically if not installed
+# (works, just much slower on large stores).
+numba>=0.58

@@ -1,0 +1,24 @@
+# Experiment 1: moveout phase alignment (see chanrec/align.py).
+#
+# Hypothesis: I/Q channel interpolation fails on this freeze because the carrier phase is
+# incoherent across the aperture (lag-1 |corr| ~0.24), not because the wavefield is
+# unpredictable (envelope lag-1 ~0.88). Undoing the hyperbolic moveout phase before the
+# network raises measured coherence to ~0.32 and should show up as lower rf_nmse_missing and
+# lower phase_rmse_missing_rad.
+#
+# Control: configs/deep_interp_rx96a.yaml (identical except align_moveout).
+# Verdict metric: rf_nmse_missing and phase_rmse_missing_rad vs nearest_neighbor.
+#
+#   python scripts/train.py --config configs/deep_interp_rx96a_align.yaml
+#
+# Alignment uses geometry.c / geometry.f0, which are ASSUMED for this probe. A sweep on the
+# val split put the coherence optimum at c=1480-1540, f0=1.5 MHz, i.e. the assumed values are
+# at least self-consistent. Re-run the sweep if the probe team confirms different numbers.
+
+_base_: deep_interp_rx96a.yaml
+
+net:
+  align_moveout: true
+
+runtime:
+  out_dir: runs/deep_interp_rx96a_align

@@ -1,0 +1,37 @@
+# Tiny, fast configuration for wiring checks. Runs end to end on CPU in about a minute.
+# The numbers it produces are meaningless -- it exists to prove the plumbing works before you
+# commit to a long run.
+
+_base_: base.yaml
+
+geometry:
+  num_time_samples: 128
+  f0: 1.5e+6
+
+net:
+  width: 12
+
+beamformer:
+  num_depths: 32
+
+data:
+  num_val: 4
+  num_speckle: 60
+  batch_size: 2
+  num_workers: 0
+  pin_memory: false
+
+optim:
+  max_steps: 60
+  warmup_steps: 5
+  mask_warmup_steps: 10
+  mask_freeze_frac: 0.8
+  ema_decay: 0.99
+
+runtime:
+  out_dir: runs/debug
+  wandb: false
+  log_every: 10
+  val_every: 30
+  ckpt_every: 30
+  progress: false

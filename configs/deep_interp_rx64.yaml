@@ -1,0 +1,45 @@
+# Supervised 64→128 on the deep-interpolation v0.1 freeze (keep n % 2 == 0).
+# Same Day-1 defaults as deep_interp_rx96a.yaml — see that file for metric guidance.
+# f0 is the PDF probe frequency (4 MHz), not the synthetic 1.0 MHz feasibility fudge.
+
+_base_: synthetic/base.yaml
+
+geometry:
+  num_time_samples: 204
+  f0: 4.0e+6
+  c: 1480.0
+
+mask:
+  active_channels: 64
+  mode: block
+  trainable: false
+
+beamformer:
+  num_depths: 64
+
+loss:
+  w_beam: 0.25
+
+data:
+  source: deep_interp
+  release_root: data/deep-interpolation/v0.1
+  task: rx64_to_128
+  mask_policy: fixed
+  sources: [lab, run]
+  max_val_frames: 128
+  batch_size: 8
+  num_workers: 4
+
+optim:
+  max_steps: 30000
+  accum_steps: 2
+  mask_warmup_steps: 0
+  mask_freeze_frac: 0.0
+  mask_lr: 0.0
+
+runtime:
+  out_dir: runs/deep_interp_rx64
+  precision: bf16
+  val_every: 500
+  ckpt_every: 2000
+  allow_infeasible: true

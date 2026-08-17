@@ -1,0 +1,22 @@
+# Experiments 1+2 combined: moveout alignment AND random-mask training.
+#
+# Run this only after both single-factor runs, or a win here cannot be attributed. The 2x2
+# with the rx96a control is the actual result:
+#
+#   deep_interp_rx96a                 control
+#   deep_interp_rx96a_align           alignment only
+#   deep_interp_rx96a_randmask        random masks only
+#   deep_interp_rx96a_align_randmask  both
+#
+#   python scripts/train.py --config configs/deep_interp_rx96a_align_randmask.yaml
+
+_base_: deep_interp_rx96a.yaml
+
+net:
+  align_moveout: true
+
+data:
+  mask_policy: random
+
+runtime:
+  out_dir: runs/deep_interp_rx96a_align_randmask

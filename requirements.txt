@@ -1,0 +1,16 @@
+# Core. Everything in chanrec/ runs with these two.
+torch>=2.1
+PyYAML>=6.0
+
+# Optional conveniences.
+tqdm>=4.65          # progress bar; the trainer falls back to plain logging without it
+numpy>=1.24         # only for RFFileDataset reading .npy recordings
+tensorboard>=2.13   # only when runtime.tensorboard=true; CSV/JSONL logging is always on
+wandb>=0.16         # only when runtime.wandb=true; needs WANDB_API_KEY (or Secrets Manager)
+Pillow>=9.0         # B-mode PNG panels (evaluate --save-images; val viz during training)
+matplotlib>=3.7     # channel-domain val panels (W&B val/channel; scripts/viz_channels.py)
+pytest>=7.0         # tests also run standalone: python tests/test_chanrec.py
+
+# Real UT freeze (data/deep-interpolation): Zarr format 2 + Blosc.
+zarr>=2.16,<3
+numcodecs>=0.12

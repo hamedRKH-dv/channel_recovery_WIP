@@ -1,0 +1,23 @@
+# Experiment 2: random-mask training ("random skip training", Wang et al. SPIE 2025).
+#
+# Hypothesis: training on one fixed keep pattern lets the network memorise which columns are
+# missing instead of learning to interpolate. Drawing a fresh AFE-legal layout every step is
+# the augmentation this problem actually has (geometric image augmentation is meaningless on
+# channel data), and should improve the score on the deployed rx96a layout as well as make
+# one model usable for any legal layout.
+#
+# Training layout : random, AFE-legal, 96/128 (mask.mode=block budget)
+# Eval layout     : pinned rx96a keep_idx -- val and baselines describe what ships
+#
+# Control: configs/deep_interp_rx96a.yaml (identical except mask_policy).
+# Expect a nonzero `hamming` in train logs: that is the layout changing on purpose.
+#
+#   python scripts/train.py --config configs/deep_interp_rx96a_randmask.yaml
+
+_base_: deep_interp_rx96a.yaml
+
+data:
+  mask_policy: random
+
+runtime:
+  out_dir: runs/deep_interp_rx96a_randmask

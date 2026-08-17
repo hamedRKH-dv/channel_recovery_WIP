@@ -1,0 +1,27 @@
+# Smoke for E4 diffusion — tiny schedule so the plumbing can be checked in minutes.
+
+_base_: deep_interp_rx96a_diffusion.yaml
+
+diffusion:
+  timesteps: 64
+  sample_steps: 8
+
+data:
+  max_train_frames: 64
+  max_val_frames: 8
+  batch_size: 2
+  num_workers: 0
+
+optim:
+  max_steps: 20
+  accum_steps: 1
+  warmup_steps: 0
+
+runtime:
+  out_dir: runs/deep_interp_rx96a_diffusion_debug
+  precision: fp32
+  log_every: 5
+  val_every: 10
+  ckpt_every: 20
+  wandb: false
+  progress: true

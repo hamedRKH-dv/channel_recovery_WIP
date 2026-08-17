@@ -1,0 +1,27 @@
+# E4 — DDPM channel inpainting (RePaint-style clamp on measured channels).
+# Train: scripts/train_diffusion.py (not train.py). Eval sampling is iterative
+# (~diffusion.sample_steps forwards per frame) — slower than dilated/W-CBADL.
+#
+# Control for the regression path: configs/deep_interp_rx96a.yaml
+# Score the same way: rf_nmse_missing / phase vs nearest_neighbor on pinned rx96a.
+#
+#   python scripts/train_diffusion.py --config configs/deep_interp_rx96a_diffusion.yaml \
+#       --set runtime.wandb=true runtime.wandb_project=chanrec
+
+_base_: deep_interp_rx96a.yaml
+
+diffusion:
+  timesteps: 1000
+  sample_steps: 50
+  loss_on_missing: true
+
+optim:
+  max_steps: 30000
+  accum_steps: 2
+  net_lr: 2.0e-4
+
+runtime:
+  out_dir: runs/deep_interp_rx96a_diffusion
+  val_every: 1000
+  ckpt_every: 2000
+  best_metric: rf_nmse_missing

@@ -1,0 +1,48 @@
+shape:
+  channels: 128
+  samples: 204
+  dtype: complex64
+
+profiles:
+  - ZeroAngle
+  - NegAngle
+  - PosAngle
+
+dedup:
+  max_corr: 0.98
+  ch_step: 4
+  ax_step: 8
+
+split:
+  train: 0.80
+  val: 0.10
+  test: 0.10
+  seed: 42
+  # Persist inspection_id → split in registries/split_assignments.csv
+
+s3:
+  # Override with env AWS_S3_BUCKET (required for publish-s3).
+  bucket: ""
+  prefix: deep-interpolation
+  # Full URI: s3://<bucket>/deep-interpolation/releases/<freeze-name>/
+
+export:
+  skip_existing: true
+  # If true, also write sparse Zarr overlays for supervised tasks (off by default).
+  materialize_sparse: false
+
+# Primary on-disk format: one Zarr store per (clip, profile).
+zarr:
+  chunk_frames: 1          # (1, 128, 204) chunks — fast random frame access
+  compressor: blosclz      # Blosc codec name
+  clevel: 5
+  shuffle: 1               # 0=none, 1=byte, 2=bit
+
+run_defaults:
+  environment: prod
+  # Used when inventory num_frames is empty.
+  num_frames: 200
+  # Session(environment=..., database_schema=...) overrides.
+  # Pump track (test) currently needs the prod schema on the test backend.
+  database_schema_by_environment:
+    test: prod

@@ -1,0 +1,114 @@
+# Shared defaults. Experiment configs set `_base_: base.yaml` (same folder) or
+# `_base_: synthetic/base.yaml` from configs/ and override only differences.
+
+# Note on exponents: PyYAML follows YAML 1.1, whose float resolver needs a *signed* exponent.
+# `4.0e+7` is a float; `4.0e7` is the string "4.0e7". Always write the sign.
+geometry:
+  num_channels: 128
+  num_time_samples: 1024   # 19.7 mm at 40 MHz; raise for deeper records
+  pitch: 3.0e-4          # 0.3 mm
+  c: 1540.0
+  fs: 4.0e+7             # 40 MHz
+  # f0 is set per experiment: it decides feasibility. See configs/synthetic/ch96.yaml.
+  f0: 1.5e+6
+  tx_angle: 0.0
+  t0: 0.0
+
+mask:
+  total_channels: 128
+  active_channels: 96
+  mode: block            # block | afe | global
+  afe_group_size: 32
+  block_size: 4
+  always_on: []          # e.g. [63, 64] to reserve the aperture centre
+  always_off: []         # known-dead elements
+  ste: identity          # identity (spec) | reparam (sigmoid surrogate, better conditioned)
+  tau: 0.5
+  normalize_grad: true
+  trainable: true        # false: pin layout (published keep_idx / baselines)
+
+net:
+  width: 48
+  dilations: [1, 2, 4]
+  feed_mask: true
+  norm: none             # none | group
+  pad_mode: replicate
+  direct_shuffle_output: false   # true = literal blueprint (8 maps -> shuffle -> 2 ch)
+  dc_mode: replace       # replace | residual | none
+
+loss:
+  w_iq: 1.0
+  w_beam: 1.0
+  w_coherence: 0.5
+  w_kspace: 0.25
+  missing_weight: 1.0
+  measured_weight: 0.1
+  beam_dynamic_range: 50.0
+  slsc_max_lag: 8
+  slsc_window: 32
+  beam_every: 1          # raise to 2-4 to trade beamformed-loss fidelity for speed
+
+beamformer:
+  num_depths: 128
+  f_number: 1.5
+  apod: hann             # hann | rect
+  z_min: null
+  z_max: null
+  scanline_chunk: null   # set (e.g. 32) if the grid buffer strains memory
+
+data:
+  source: simulated      # simulated | cached | rf_files | deep_interp
+  cache_dir: null
+  rf_glob: null
+  release_root: null     # e.g. data/deep-interpolation/v0.1
+  task: null             # rx64_to_128 | rx96a_to_128 | rx96b_to_128
+  mask_policy: learn     # learn | fixed (fixed requires task)
+  sources: [lab, run]
+  max_train_frames: null
+  max_val_frames: null
+  num_train: 2048
+  num_val: 32
+  num_speckle: 300
+  bright_targets: true
+  num_cycles: 2.0
+  lesion: null           # [x, z, radius] in metres, for gCNR studies
+  batch_size: 4
+  num_workers: 4
+  pin_memory: true
+  persistent_workers: true
+  prefetch_factor: 2
+  val_seed: 1234
+
+optim:
+  max_steps: 20000
+  net_lr: 2.0e-4
+  mask_lr: 5.0e-2
+  weight_decay: 1.0e-5
+  betas: [0.9, 0.999]
+  warmup_steps: 500
+  min_lr_frac: 0.02
+  grad_clip: 1.0
+  accum_steps: 1
+  ema_decay: 0.999
+  mask_warmup_steps: 1000
+  mask_freeze_frac: 0.8
+
+runtime:
+  device: auto
+  precision: fp32        # bf16 on Ampere+ is roughly 2x with no measured quality loss
+  compile: false
+  threads: null
+  seed: 0
+  deterministic: false
+  out_dir: runs/base
+  log_every: 50
+  val_every: 1000
+  ckpt_every: 2000
+  keep_last_n: 2
+  best_metric: rf_nmse_missing
+  best_mode: min
+  tensorboard: false
+  wandb: true              # online W&B (needs WANDB_API_KEY); smokes set wandb: false
+  wandb_project: chanrec
+  progress: true
+  allow_infeasible: false

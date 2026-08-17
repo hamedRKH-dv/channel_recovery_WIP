@@ -1,0 +1,16 @@
+# STE layout search with a schedule long enough for the mask to settle.
+# The 30k learn96 run froze the mask (~80% of steps) while val loss was still falling.
+# Here: 60k steps, longer warmup, freeze later so the layout keeps adapting with the net.
+
+_base_: deep_interp_learn96.yaml
+
+optim:
+  max_steps: 60000
+  mask_warmup_steps: 2000
+  mask_freeze_frac: 0.9
+  mask_lr: 5.0e-2
+
+runtime:
+  out_dir: runs/deep_interp_learn96_long
+  val_every: 500
+  ckpt_every: 2000

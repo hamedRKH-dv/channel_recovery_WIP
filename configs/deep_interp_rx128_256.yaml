@@ -1,0 +1,65 @@
+# D1 — unsupervised 128→256 densify (SSDU hide-evens).
+#
+# Stored 128 channels scatter onto even slots of a 256 grid (pitch 0.15 mm = half
+# the 0.3 mm 128-ch assumption, same physical aperture). Odd slots have no GT.
+# Training signal: hide 32 measured evens each step, NMSE on those (w_hidden=1).
+# Deliverable eval: scripts/eval_densify256.py vs attic densify_256.
+#
+#   python scripts/train.py --config configs/deep_interp_rx128_256.yaml \
+#       --set runtime.wandb=true runtime.wandb_project=chanrec
+
+_base_: synthetic/base.yaml
+
+geometry:
+  num_channels: 256
+  num_time_samples: 204
+  pitch: 1.5e-4            # 0.15 mm
+  f0: 4.0e+6
+  c: 1480.0
+
+mask:
+  total_channels: 256
+  active_channels: 128
+  mode: block
+  trainable: false
+
+beamformer:
+  num_depths: 64
+
+loss:
+  w_iq: 0.0
+  w_beam: 0.0
+  w_coherence: 0.0
+  w_kspace: 0.0
+  missing_weight: 0.0
+  measured_weight: 0.0
+  w_hidden: 1.0
+  w_dtw: 0.0
+  w_cycle: 0.0
+
+data:
+  source: deep_interp
+  release_root: data/deep-interpolation/v0.1
+  task: rx128_to_256
+  mask_policy: hide_evens
+  hide_k: 32
+  sources: [lab, run]
+  max_val_frames: 128
+  batch_size: 8
+  num_workers: 4
+
+optim:
+  max_steps: 60000
+  accum_steps: 2
+  mask_warmup_steps: 0
+  mask_freeze_frac: 0.0
+  mask_lr: 0.0
+
+runtime:
+  out_dir: runs/deep_interp_rx128_256
+  precision: bf16
+  val_every: 1000
+  ckpt_every: 4000
+  allow_infeasible: true
+  best_metric: nmse_hidden_evens
+  wandb_run: rx128_256_ssdu

@@ -1,0 +1,52 @@
+# SSDU-blind calibration: 64→128 trained with ONLY the self-supervised proxy.
+#
+# Why this run exists
+# -------------------
+# rx64 keeps exactly the even channels of the 128 grid (verified: keep_idx_for_task
+# ('rx64_to_128', 128) is [0,2,4,...,126]), so it is the SAME 2x interleaved operator as
+# the 128->256 densify line -- but here the odd channels have REAL ground truth.
+#
+# So: train with the SSDU objective alone (hide measured evens, predict them; the odd
+# channels contribute nothing to the loss), then score rf_nmse_missing against the real
+# odd-channel labels. That number is the SSDU-vs-supervised gap, measured directly on an
+# operator where truth exists.
+#
+# Reference points on this exact task/freeze:
+#   supervised rx64 fixed     rf_nmse_missing 0.497
+#   supervised rx64 randmask  rf_nmse_missing 0.559   (P0)
+#   nearest_neighbor          rf_nmse_missing 2.23
+# A large gap here confirms the proxy failure of docs/NEXT.md 0b on labelled data.
+#
+# hide_k=16 of 64 measured evens keeps the 25% hide fraction used on the 256 line
+# (32 of 128), so the proxy difficulty is comparable.
+#
+#   python scripts/train.py --config configs/deep_interp_rx64_ssdu.yaml \
+#       --set runtime.wandb=true runtime.wandb_project=chanrec
+#   python scripts/evaluate.py --checkpoint runs/deep_interp_rx64_ssdu/best.pt \
+#       --split test --frames 64
+
+_base_: deep_interp_rx64.yaml
+
+loss:
+  w_hidden: 1.0         # the ONLY active term -- this is the whole point
+  w_iq: 0.0             # odd-channel labels exist but are deliberately withheld
+  w_beam: 0.0
+  w_coherence: 0.0
+  w_kspace: 0.0
+  missing_weight: 0.0
+  measured_weight: 0.0
+
+data:
+  mask_policy: hide_evens
+  hide_k: 16
+
+optim:
+  max_steps: 30000
+
+runtime:
+  out_dir: runs/deep_interp_rx64_ssdu
+  wandb_run: rx64_ssdu_blind
+  best_metric: nmse_hidden_evens
+  best_mode: min
+  val_every: 500
+  ckpt_every: 2000

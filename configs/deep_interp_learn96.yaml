@@ -1,0 +1,22 @@
+# Learn the STE layout on real Immersion UT IQ (full 128 as GT, 96-active budget).
+# Day-2 path: only after fixed rx96a beats nearest_neighbor on channel-domain metrics.
+
+_base_: deep_interp_rx96a.yaml
+
+mask:
+  trainable: true
+
+data:
+  task: rx96a_to_128
+  mask_policy: learn
+
+optim:
+  max_steps: 30000
+  accum_steps: 2
+  mask_warmup_steps: 500
+  mask_freeze_frac: 0.8
+  mask_lr: 5.0e-2
+
+runtime:
+  out_dir: runs/deep_interp_learn96
+  allow_infeasible: true

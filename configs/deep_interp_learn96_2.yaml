@@ -1,0 +1,30 @@
+# STE learn96 — longer search then fine-tune on a frozen layout.
+#
+# vs original learn96 (30k, warmup 500, freeze@0.8 → mask dies at step 24k while loss fell):
+#   60k steps, longer warmup, lower mask_lr, freeze at 55% so the last ~27k steps fit the
+#   network to a settled layout instead of chasing a moving mask.
+#
+# Schedule (absolute):
+#   steps 0–2999     : mask LR = 0 (net only)
+#   steps 3000–32999 : mask LR cosine 0.02 → 0
+#   steps 33000–59999: mask frozen; net finishes
+#
+# Watch W&B: hamming should fall to 0 by ~33k; if val rf_nmse_missing is still dropping
+# hard at freeze, raise mask_freeze_frac (e.g. 0.7) rather than extending max_steps alone.
+#
+#   python scripts/train.py --config configs/deep_interp_learn96_2.yaml \
+#     --set runtime.wandb=true runtime.wandb_project=chanrec runtime.wandb_run=learn96_long
+
+_base_: deep_interp_learn96.yaml
+
+optim:
+  max_steps: 60000
+  mask_warmup_steps: 3000
+  mask_freeze_frac: 0.55
+  mask_lr: 0.02
+
+runtime:
+  out_dir: runs/deep_interp_learn96_long
+  val_every: 500
+  ckpt_every: 2000
+  wandb_run: learn96_long

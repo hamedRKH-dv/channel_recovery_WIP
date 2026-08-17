@@ -1,0 +1,39 @@
+# Supervised 128→256 densify — STAGED, blocked on the even/odd capture.
+#
+# Prerequisite: a release whose stored tensors are 256-channel with the ODD slots
+# populated (see docs/CAPTURE_REQUEST.md). Until then chanrec/deep_interp.py scatters
+# 128 stored channels onto even slots and zeros the odds, so this config would train
+# against zeros — check `data.release_root` points at the new capture before running.
+#
+# Same architecture as D3 (the best self-supervised run) so the only difference is the
+# supervision signal: this quantifies the SSDU proxy gap directly.
+#
+# w_beam is on because the one published ablation on this problem (EPFL, TCI 2025,
+# doi:10.1109/tci.2025.3648531) found a model-based loss spanning signal + image domain
+# beats an RF-only loss. Raise it only once fs/tx_angle are confirmed (docs/CAPTURE_REQUEST.md).
+#
+#   python scripts/train.py --config configs/deep_interp_rx128_256_sup.yaml \
+#       --set runtime.wandb=true runtime.wandb_project=chanrec
+#   python scripts/eval_densify256.py --checkpoint runs/deep_interp_rx128_256_sup/best.pt \
+#       --save-images runs/densify256_eval/sup
+
+_base_: deep_interp_rx128_256.yaml
+
+loss:
+  w_iq: 1.0             # real odd-slot labels — the term D1/D2/D3 could not use
+  missing_weight: 1.0   # odd slots
+  measured_weight: 0.0  # dc_mode=replace copies the evens through; no gradient there
+  w_beam: 0.25
+  w_coherence: 0.5
+  w_hidden: 0.0         # SSDU proxy becomes a diagnostic, not the objective
+  w_dtw: 0.0
+  w_cycle: 0.0
+
+data:
+  mask_policy: fixed    # pin the even keep-set; no SSDU hiding
+
+runtime:
+  out_dir: runs/deep_interp_rx128_256_sup
+  wandb_run: rx128_256_supervised
+  best_metric: rf_nmse_missing
+  best_mode: min

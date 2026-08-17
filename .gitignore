@@ -1,0 +1,14 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+
+# training artifacts and precomputed datasets
+runs/
+out/
+wandb/          # W&B local run dir; MUST NOT live at repo root (shadows `import wandb`)
+data/
+!data/**/README.md
+!data/**/*.md
+*.pt
+!tests/**/*.pt

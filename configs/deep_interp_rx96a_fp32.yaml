@@ -1,0 +1,8 @@
+# Precision A/B vs the bf16 control (deep_interp_rx96a.yaml has runtime.precision=bf16).
+# Same recipe otherwise — compare final rf_nmse_missing / phase on val and --split test.
+
+_base_: deep_interp_rx96a.yaml
+
+runtime:
+  precision: fp32
+  out_dir: runs/deep_interp_rx96a_fp32

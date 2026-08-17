@@ -1,0 +1,31 @@
+# Tiny real-data smoke (~minutes on CPU/GPU). Matches Day-1 loss recipe (w_beam=0.25).
+
+_base_: deep_interp_rx96a.yaml
+
+net:
+  width: 16
+
+loss:
+  w_beam: 0.25
+
+data:
+  sources: [lab]
+  max_train_frames: 256
+  max_val_frames: 16
+  batch_size: 2
+  num_workers: 2
+
+optim:
+  max_steps: 40
+  warmup_steps: 5
+  accum_steps: 1
+  ema_decay: 0.99
+
+runtime:
+  out_dir: runs/deep_interp_debug
+  wandb: false
+  log_every: 10
+  val_every: 20
+  ckpt_every: 0
+  progress: false
+  precision: fp32

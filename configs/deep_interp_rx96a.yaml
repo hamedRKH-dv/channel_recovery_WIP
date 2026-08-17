@@ -1,0 +1,59 @@
+# Supervised 96→128 on the local deep-interpolation v0.1 Immersion UT freeze.
+#
+# Layout matches the published rx96a keep pattern (n % 4 != 3). The network learns to
+# inpaint; the mask is pinned (mask_policy=fixed), not STE-optimised.
+#
+# Headline metrics: rf_nmse_missing, phase_rmse_missing_rad, chan_corr_missing.
+# B-mode / w_beam still secondary: pitch and fs are not in the freeze or the PDF.
+# Beat nearest_neighbor — not linear_interp — on this freeze.
+#
+# Probe geometry is NOT fully in the freeze. PDF-known: f0=4 MHz, immersion c≈1480 m/s.
+# Still assumed (synthetic/base): pitch=0.3 mm, fs=40 MHz, tx_angle=0.
+# Freeze tensors are already 128-ch (1-out-of-2 of 256 physical) — do not set num_channels=256.
+# Occupancy @99% energy ≈ ILL-POSED; allow_infeasible=true is intentional.
+#
+#   python scripts/diagnose_data.py --release data/deep-interpolation/v0.1
+#   python scripts/train.py --config configs/deep_interp_rx96a.yaml
+
+_base_: synthetic/base.yaml
+
+geometry:
+  num_time_samples: 204
+  f0: 4.0e+6             # PDF: 4 MHz probe (not used in DAS delays; used by align/feasibility)
+  c: 1480.0              # immersion water; this *does* scale DAS delays and z-axis
+
+mask:
+  active_channels: 96
+  mode: block
+  trainable: false
+
+beamformer:
+  num_depths: 64
+
+loss:
+  w_beam: 0.25           # keep DAS from dominating until pitch/fs confirmed
+
+data:
+  source: deep_interp
+  release_root: data/deep-interpolation/v0.1
+  task: rx96a_to_128
+  mask_policy: fixed
+  sources: [lab, run]
+  max_train_frames: null
+  max_val_frames: 128
+  batch_size: 8
+  num_workers: 4
+
+optim:
+  max_steps: 30000
+  accum_steps: 2         # effective batch 16
+  mask_warmup_steps: 0
+  mask_freeze_frac: 0.0
+  mask_lr: 0.0
+
+runtime:
+  out_dir: runs/deep_interp_rx96a
+  precision: bf16
+  val_every: 500
+  ckpt_every: 2000
+  allow_infeasible: true

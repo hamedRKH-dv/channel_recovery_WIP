@@ -1,0 +1,27 @@
+# P0 / D0 prereq — 64→128 with random AFE-legal masks (the 2× densify proxy with GT).
+# Fixed-even rx64 does not transfer; this is the layout-robust 64 recipe.
+#
+# 30k steps (12 epochs over 39996 train frames at batch 8 x accum 2), not 60k: every
+# finished run on this freeze converges well inside 30k and then drifts up.
+#   rx64 fixed     best 0.590 @ 4.5k, 0.606 by 30k
+#   rx96a fixed    best 0.257 @ 14.5k
+#   rx96a randmask best 0.264 @ 21k  (+0.5% over the last 20% -- the only one still moving)
+#   learn96 60k    best 0.259 @ 32.5k, 0.290 by 60k  (-10.7%)
+# LR/optimiser inherited unchanged from the 96 line that scored 0.224 vs NN 2.23.
+#
+#   python scripts/train.py --config configs/deep_interp_rx64_randmask.yaml \
+#       --set runtime.wandb=true runtime.wandb_project=chanrec
+
+_base_: deep_interp_rx64.yaml
+
+data:
+  mask_policy: random
+
+optim:
+  max_steps: 30000
+
+runtime:
+  out_dir: runs/deep_interp_rx64_randmask
+  wandb_run: rx64_randmask
+  ckpt_every: 2000
+  val_every: 500        # matches the rx96a randmask control; finer best.pt selection

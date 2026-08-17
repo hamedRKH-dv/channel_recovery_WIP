@@ -1,0 +1,19 @@
+# 96 of 128 channels: one element disabled per group of four.
+#
+# f0 = 1.5 MHz gives pitch/lambda = 0.292 against the 0.375 requirement for a 96/128 budget,
+# so there is real headroom (measured occupancy ~0.42 vs 0.75). Raising f0 to 2.5 MHz makes
+# the array critically sampled and the problem ill-posed -- the gate will refuse to run.
+#
+# Reference (1200 steps, width 24, T=192, 8 fixed frames): rf_nmse_missing 0.0036 vs 0.0296
+# for linear interpolation and 0.0149 for a uniform layout.
+
+_base_: base.yaml
+
+geometry:
+  f0: 1.5e+6
+
+mask:
+  active_channels: 96
+
+runtime:
+  out_dir: runs/ch96

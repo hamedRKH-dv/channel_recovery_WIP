@@ -1,0 +1,23 @@
+# 64 of 128 channels: two elements disabled per group of four.
+#
+# Halving the budget halves the sampling headroom, so f0 must drop too: 64/128 requires
+# pitch/lambda < 0.25, i.e. f0 < 1.28 MHz at 0.3 mm pitch. 1.0 MHz gives 0.195 (measured
+# occupancy ~0.31 vs a 0.50 budget).
+#
+# This is the honest headline case. At 96/128, delay-and-sum with f-number apodisation barely
+# notices the missing elements and `no_recovery` already scores 0.86 B-mode SSIM; at 64/128 it
+# falls to 0.67, so recovery has something real to do.
+#
+# Reference (1200 steps, width 24, T=192, 8 fixed frames): rf_nmse_missing 0.0079 vs 0.0125
+# for linear interpolation and 0.0491 for a uniform layout.
+
+_base_: base.yaml
+
+geometry:
+  f0: 1.0e+6
+
+mask:
+  active_channels: 64
+
+runtime:
+  out_dir: runs/ch64
