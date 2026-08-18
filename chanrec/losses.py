@@ -32,6 +32,7 @@ class LossConfig:
     w_hidden: float = 0.0          # NMSE on SSDU-hidden measured channels (densify)
     w_dtw: float = 0.0             # neighbor-alignment prior on odd (invented) channels
     w_cycle: float = 0.0           # cycle: invent odds, then recover evens from odds
+    w_ei: float = 0.0              # equivariant-imaging: f(A T₁ x̂) ≈ T₁ x̂ (odd aperture shift)
     dtw_max_lag: int = 8           # samples of integer lag in the soft-alignment prior
     dtw_gamma: float = 0.1
     beam_dynamic_range: float = 50.0

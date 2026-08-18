@@ -2,23 +2,47 @@
 
 Ordered for an ML engineer taking ownership. Do the measurement work before inventing new
 networks. Every idea below should be judged on **`rf_nmse_missing` + phase vs
-`nearest_neighbor`**, preferably on `--split test`.
+`prod_interp`** (production `kernel_interpolate` baseline), preferably on `--split test`.
 
 ---
 
-## Current state (Aug 14 2026) — all numbers from actual runs
+## Current state (Aug 17 2026) — all numbers from actual runs
 
 ### Line 1: supervised 96/64 → 128
 
-| Run | Missing NMSE (best.pt, val) | vs NN 2.23 | Note |
-|---|---|---|---|
-| 96 control (fixed) | 0.224 | 10× | Passes bar |
-| 96 randmask | 0.225 | 10× | Layout-robust; matches control |
-| 96 W-CBADL | 0.219 | 10× | Narrow win; same compute |
-| **64 fixed (old)** | 0.497 | 4× | Passes bar but poor |
-| **64 randmask (P0)** | 0.559 | 4× | Worse NMSE than fixed; see note |
+Full baseline table, `--split test --frames 64` (64 held-out frames, ZeroAngle + steered):
 
-P0 randmask beats fixed on random-layout robustness at eval time (0.559 vs ~1.07 on an
+#### rx96a (96/128, fixed layout, `runs/deep_interp_rx96a/best.pt`)
+
+| method | `rf_nmse_missing` ↓ | `chan_corr_missing` ↑ | `phase_rmse_missing_rad` ↓ | `bmode_ssim` ↑ |
+|---|---|---|---|---|
+| no_recovery | 1.000 | 0.000 | — | 0.758 |
+| nearest_neighbor | 2.049 | 0.453 | 1.659 | 0.757 |
+| linear_interp | 1.559 | 0.385 | 1.672 | 0.790 |
+| **prod_interp** | **1.559** | **0.385** | **1.672** | **0.790** |
+| **learned_mask** | **0.219** | **0.898** | **0.955** | **0.871** |
+
+**Network vs production: 7.1× better NMSE, 0.72 rad less phase error.**
+
+#### rx64 randmask (64/128, random-layout training, `runs/deep_interp_rx64_randmask/best.pt`)
+
+| method | `rf_nmse_missing` ↓ | `chan_corr_missing` ↑ | `phase_rmse_missing_rad` ↓ | `bmode_ssim` ↑ |
+|---|---|---|---|---|
+| no_recovery | 1.000 | 0.000 | — | 0.603 |
+| nearest_neighbor | 2.049 | 0.452 | 1.660 | 0.626 |
+| linear_interp | 1.550 | 0.383 | 1.670 | 0.656 |
+| **prod_interp** | **1.550** | **0.383** | **1.670** | **0.656** |
+| **learned_mask** | **0.312** | **0.843** | **1.175** | **0.723** |
+
+**Network vs production: 5.0× better NMSE, 0.50 rad less phase error.**
+
+Note: `prod_interp` and `linear_interp` are **numerically identical** here because both
+evaluation splits include steered frames where we apply zero TX delays (an approximation).
+On ZeroAngle frames zero delays are exact; on steered frames production would differ
+once Session-exported delay arrays are loaded. The `prod_fill_128` function accepts
+`tx_delays_us` for that upgrade path.
+
+P0 randmask beats fixed on random-layout robustness at eval time (0.312 vs ~1.07 on an
 unseen layout), but its headline NMSE is higher than fixed. At 64/128 the problem is
 sufficiently ill-posed that training diversity hurts single-layout accuracy. **Geometry
 root cause:** both 64 and 96 on the 0.3 mm grid have `pitch/λ = 0.81` at 4 MHz — the

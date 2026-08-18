@@ -1,0 +1,38 @@
+# D3++ (d3pp1) — cycle + odd-shift equivariant-imaging + residual-on-prod.
+#
+#  1. w_hidden=0, mask_policy=fixed — drop the SSDU proxy and the hide-32 that
+#     contaminated the prod seed. Inference is all 128 evens; training matches that.
+#
+#  2. net.prod_init=true — reconstruct() linear-fills odd holes before the net, last
+#     conv zero-init, dc_mode=replace → pred = prod + residual. Eval uses the same
+#     path (eval_densify256 → model.reconstruct). Cycle (odds-as-measured) skips the
+#     fill because that mask is odd-on/even-off.
+#
+#  3. w_ei=1.0 — Chen/Sechaud EI: f(A T₁ x̂) ≈ T₁ x̂ with T₁ = left-shift by 1 element.
+#     Invented odds land on even slots and become the second-pass measurements.
+#     Shift-2 is *not* used: it commutes with even-subsample, so linear fill already
+#     scores 0 (the first-draft bug).
+#
+# Pass bar: beat prod on grating, coherence, SSIM-vs-DAS128 (eval_densify256, 32 frames).
+# Kill: ssim_net_vs_prod ≥ 0.95 and no grating/coherence win — EI did not leave prod.
+#
+#   python scripts/train.py --config configs/deep_interp_rx128_256_d3pp1.yaml \
+#       --set runtime.wandb=true runtime.wandb_project=chanrec
+
+_base_: deep_interp_rx128_256.yaml
+
+net:
+  prod_init: true
+
+data:
+  mask_policy: fixed
+
+loss:
+  w_hidden: 0.0
+  w_cycle: 0.25
+  w_ei: 1.0
+
+runtime:
+  out_dir: runs/deep_interp_rx128_256_d3pp1
+  best_metric: cycle
+  wandb_run: rx128_256_d3pp1

@@ -37,7 +37,7 @@ from chanrec.metrics import evaluate
 from chanrec.prod_densify import prod_linear_densify_256
 from chanrec.signal import envelope, iq_to_complex, log_envelope
 from chanrec.utils import resolve_device, set_seed
-from chanrec.viz import render_triptych
+from chanrec.viz import render_comparison_row
 
 
 def parse_args() -> argparse.Namespace:
@@ -251,9 +251,9 @@ def main() -> int:
                     "k-space net-256" if pred is not None else "k-space prod-256")
         n_save = min(8, frames.shape[0])
         for i in range(n_save):
-            render_triptych(images, frame_idx=i, titles=titles).save(
+            render_comparison_row(images, frame_idx=i, titles=titles).save(
                 dest / f"densify256_{i:03d}.png")
-            render_triptych(k_panel, frame_idx=i, titles=k_titles).save(
+            render_comparison_row(k_panel, frame_idx=i, titles=k_titles).save(
                 dest / f"kspace_{i:03d}.png")
         (dest / "metrics.json").write_text(json.dumps(out, indent=2))
         print(f"wrote {n_save} B-mode + k-space panels -> {dest}")

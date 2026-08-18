@@ -19,7 +19,9 @@ ill-posed no matter the architecture.
 """
 
 from .align import channel_coherence, moveout_phase, rotate_iq, rotation_planes
-from .baselines import compare_baselines, format_comparison, linear_interp_fill, nearest_neighbor_fill, zero_fill
+from .baselines import (compare_baselines, format_comparison, linear_interp_fill,
+                        nearest_neighbor_fill, zero_fill)
+from .prod_densify import prod_fill_128, prod_linear_densify_256
 from .beamformer import BeamformerConfig, DifferentiableDASBeamformer
 from .config import Config, OptimConfig, RuntimeConfig
 from .data import (CachedFrameDataset, DataConfig, FrameTensorDataset,
@@ -61,6 +63,7 @@ __all__ = [
     "remap_shard_path", "keep_idx_for_task", "mask_from_keep_idx", "probe_frames",
     "scatter_to_even_grid",
     "zero_fill", "nearest_neighbor_fill", "linear_interp_fill",
+    "prod_fill_128", "prod_linear_densify_256",
     "compare_baselines", "format_comparison",
     "Trainer", "build_optimizer", "build_scheduler",
     "hilbert_analytic", "rf_to_iq", "iq_to_complex", "envelope", "log_envelope",

@@ -1,0 +1,17 @@
+# P0b — 64→128 random AFE-legal masks, W-CBADL backbone, from scratch.
+#
+# Control: configs/deep_interp_rx64_randmask.yaml (identical except net.arch).
+# 96 W-CBADL tied dilated on test (0.243 vs 0.241); this asks the same question at 2×.
+# Do not init-from the 96 W-CBADL weights here — that is P0c.
+#
+#   python scripts/train.py --config configs/deep_interp_rx64_randmask_wcbadl.yaml \
+#       --set runtime.wandb=true runtime.wandb_project=chanrec
+
+_base_: deep_interp_rx64_randmask.yaml
+
+net:
+  arch: wcbadl
+
+runtime:
+  out_dir: runs/deep_interp_rx64_randmask_wcbadl
+  wandb_run: rx64_randmask_wcbadl

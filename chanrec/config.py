@@ -159,9 +159,9 @@ class Config:
             f"net        : arch={self.net.arch}, width={self.net.width}, "
             f"dilations={tuple(self.net.dilations)}, "
             f"dc={self.net.dc_mode}, feed_mask={self.net.feed_mask}, "
-            f"align={self.net.align_moveout}",
+            f"align={self.net.align_moveout}, prod_init={self.net.prod_init}",
             f"loss       : iq={self.loss.w_iq} hidden={self.loss.w_hidden} "
-            f"dtw={self.loss.w_dtw} cycle={self.loss.w_cycle} "
+            f"dtw={self.loss.w_dtw} cycle={self.loss.w_cycle} ei={self.loss.w_ei} "
             f"beam={self.loss.w_beam} coh={self.loss.w_coherence} "
             f"kspace={self.loss.w_kspace}",
             f"beamformer : {self.beamformer.num_depths} depths, F/{self.beamformer.f_number}, "

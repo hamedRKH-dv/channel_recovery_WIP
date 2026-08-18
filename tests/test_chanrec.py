@@ -715,9 +715,18 @@ def test_new_experiment_configs_load():
          and c.loss.w_hidden == 1.0),
         ("deep_interp_rx128_256_cycle.yaml", lambda c: c.loss.w_cycle == 0.25
          and c.loss.w_dtw == 0.0),
+        ("deep_interp_rx128_256_d3pp1.yaml", lambda c: c.loss.w_cycle == 0.25
+         and c.loss.w_ei == 1.0 and c.net.prod_init is True
+         and c.loss.w_hidden == 0.0 and c.data.mask_policy == "fixed"),
         ("deep_interp_rx64_randmask.yaml", lambda c: c.data.mask_policy == "random"
          and c.mask.active_channels == 64
          and c.optim.max_steps == 30000),
+        ("deep_interp_rx64_randmask_wcbadl.yaml", lambda c: c.net.arch == "wcbadl"
+         and c.mask.active_channels == 64
+         and c.data.mask_policy == "random"),
+        ("deep_interp_rx64_randmask_wcbadl_from96.yaml", lambda c: c.net.arch == "wcbadl"
+         and abs(c.optim.net_lr - 1.0e-4) < 1e-12
+         and c.runtime.out_dir.endswith("rx64_randmask_wcbadl_from96")),
     ]:
         path = root / name
         assert path.exists(), name
@@ -844,6 +853,48 @@ def test_densify_net_dc_on_visible_evens():
     assert torch.allclose(pred * even, gt * even, atol=1e-5)
 
 
+def test_d3pp1_prod_init_gate_and_odd_shift_ei():
+    """prod_init fills odds on even-keep masks, leaves cycle (odd-keep) intact;
+    T₁ of a densify pred puts invented odds onto even measurement slots."""
+    from chanrec.deep_interp import keep_idx_for_task, mask_from_keep_idx, scatter_to_even_grid
+    from chanrec.model import fill_prod_odds
+
+    even = mask_from_keep_idx(keep_idx_for_task("rx128_to_256", 256), 256)
+    odd = 1.0 - even
+    packed = torch.randn(1, 2, 16, 128)
+    sparse = scatter_to_even_grid(packed, 256)
+    filled = fill_prod_odds(sparse)
+    assert torch.allclose(filled[..., 0::2], sparse[..., 0::2])
+    assert torch.allclose(filled[..., 1], 0.5 * (sparse[..., 0] + sparse[..., 2]))
+
+    net = ReceiverChannelRecoveryNet(
+        MaskConfig(total_channels=256, active_channels=128, trainable=False, hide_k=0),
+        NetConfig(width=8, prod_init=True))
+    net.mask_layer.freeze(even)
+    net.eval()
+    with torch.no_grad():
+        out = net.reconstruct(sparse, even)
+    # Zero-init head → reconstruct is exactly the prod seed on odd holes.
+    assert torch.allclose(out[..., 0::2], sparse[..., 0::2], atol=1e-5)
+    assert torch.allclose(out[..., 1::2], filled[..., 1::2], atol=1e-4)
+
+    odds_only = filled * odd.view(1, 1, 1, -1)
+    with torch.no_grad():
+        cyc = net.reconstruct(odds_only, odd)
+    assert torch.allclose(cyc[..., 1::2], odds_only[..., 1::2], atol=1e-5), (
+        "prod_init must not overwrite cycle inputs (odds are the measurements there)")
+
+    shifted = torch.nn.functional.pad(out[..., 1:], (0, 1, 0, 0), mode="replicate")
+    assert torch.equal(shifted[..., 0], out[..., 1])
+    assert torch.equal(shifted[..., 2], out[..., 3])
+    # Even-subsample of T₁ x̂ is the invented odds — the EI second-pass measurements.
+    assert torch.allclose(shifted[..., 0::2], out[..., 1::2])
+    # Linear fill is not a fixed point of odd-shift EI (shift-2 would have been).
+    with torch.no_grad():
+        pred2 = net.reconstruct(shifted * even.view(1, 1, 1, -1), even)
+    assert not torch.allclose(pred2[..., 1:-1], shifted[..., 1:-1], atol=1e-3)
+
+
 def test_prod_densify_element_ids_interpolates_excluded_channels():
     """A reduced keep set must interpolate the dropped evens, not copy them.
 
@@ -868,6 +919,74 @@ def test_prod_densify_element_ids_interpolates_excluded_channels():
     # The reduced fit must *not* reproduce the withheld channels.
     err = (reduced[..., hidden] - iq[..., hidden]).abs().max()
     assert err > 1e-3, f"hidden channels leaked into prod input (max err {err})"
+
+
+def test_prod_fill_128_preserves_measured_and_interpolates_missing():
+    """prod_fill_128 must copy measured channels exactly and fill gaps.
+
+    With zero TX delays prod_fill_128 reduces to complex spatial lerp.
+    Smoke-tests: measured channels are pass-through; missing channels differ
+    from zero (they were filled) and are plausible interpolants.
+    """
+    from chanrec.prod_densify import prod_fill_128
+
+    torch.manual_seed(42)
+    n_ch, n_t = 128, 64
+    iq_full = torch.randn(2, 2, n_t, n_ch)  # 2 frames
+
+    # rx64_to_128: keep every other channel
+    keep_idx = list(range(0, n_ch, 2))
+    mask = torch.zeros(1, n_ch)
+    mask[0, keep_idx] = 1.0
+    sparse = iq_full * mask.view(1, 1, 1, -1)
+
+    filled = prod_fill_128(sparse, mask)
+    assert filled.shape == (2, 2, n_t, n_ch), f"wrong shape {filled.shape}"
+
+    # Measured channels must be passed through exactly.
+    assert torch.allclose(filled[..., keep_idx], sparse[..., keep_idx], atol=1e-5), \
+        "measured channels were altered"
+
+    # Missing channels must be non-zero (actually filled).
+    missing_idx = [i for i in range(n_ch) if i not in keep_idx]
+    assert filled[..., missing_idx].abs().max() > 0.01, "missing channels not filled"
+
+    # Filled values should be bounded by their two immediate measured neighbours
+    # (pure spatial lerp with w in [0,1]).
+    for ch in missing_idx[:4]:  # spot-check first few
+        lo, hi = ch - 1, ch + 1
+        if lo in keep_idx and hi in keep_idx:
+            v_lo = filled[..., lo]
+            v_hi = filled[..., hi]
+            v_ch = filled[..., ch]
+            mn = torch.min(v_lo, v_hi) - 1e-4
+            mx = torch.max(v_lo, v_hi) + 1e-4
+            assert (v_ch >= mn).all() and (v_ch <= mx).all(), \
+                f"channel {ch} interpolant out of bounds of neighbours"
+
+
+def test_prod_fill_128_zero_delays_matches_linear_interp():
+    """With zero TX delays prod_fill_128 == linear_interp_fill (algebraically identical).
+
+    This pins the mathematical equivalence so any future divergence is caught.
+    """
+    from chanrec.baselines import linear_interp_fill
+    from chanrec.prod_densify import prod_fill_128
+
+    torch.manual_seed(7)
+    n_ch, n_t = 128, 32
+    iq_full = torch.randn(1, 2, n_t, n_ch)
+
+    keep_idx = list(range(0, n_ch, 2))          # rx64_to_128
+    mask = torch.zeros(1, n_ch)
+    mask[0, keep_idx] = 1.0
+    sparse = iq_full * mask.view(1, 1, 1, -1)
+
+    prod = prod_fill_128(sparse, mask, dt_us=0.25, tx_delays_us=None)
+    lerp = linear_interp_fill(sparse, mask)
+
+    assert torch.allclose(prod, lerp, atol=1e-4), \
+        f"prod_fill_128 and linear_interp_fill diverged (max diff {(prod - lerp).abs().max():.2e})"
 
 
 # ------------------------------------------------------------------ standalone runner

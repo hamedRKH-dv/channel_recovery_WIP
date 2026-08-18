@@ -32,6 +32,8 @@ def parse_args() -> argparse.Namespace:
                    help="deep_interp split to score (default: val)")
     p.add_argument("--seed", type=int, default=4321,
                    help="held-out seed, distinct from data.val_seed")
+    p.add_argument("--dt-us", type=float, default=0.25,
+                   help="IQ sample period µs for prod_interp baseline (default 0.25)")
     p.add_argument("--save-images", default=None,
                    help="directory for B-mode PNG panels (GT / sparse / recovered)")
     p.add_argument("--save-tensors", action="store_true",
@@ -65,7 +67,7 @@ def main() -> int:
 
     beamformer = DifferentiableDASBeamformer(cfg.geometry, cfg.beamformer).to(device)
     model = build_model(cfg.mask, cfg.net, cfg.geometry).to(device)
-    model.load_state_dict(blob["model"])
+    model.load_state_dict(blob["model"], strict=False)
     model.mask_layer.freeze()
     model.eval()
 
@@ -73,7 +75,7 @@ def main() -> int:
     gt = _eval_frames(cfg, args.frames, args.seed, device, split=args.split)
     spatial_bandwidth_report(gt[:2], cfg.geometry, cfg.mask)
 
-    results = compare_baselines(model, gt, beamformer)
+    results = compare_baselines(model, gt, beamformer, dt_us=args.dt_us)
     print("\n" + format_comparison(results))
 
     mask = model.mask_layer.hard_mask()
@@ -88,7 +90,8 @@ def main() -> int:
             sparse = gt * mask.view(1, 1, 1, -1)
             pred = model.reconstruct(sparse, mask)
             images = recovery_bmodes(
-                gt, pred, mask, beamformer, cfg.loss.beam_dynamic_range)
+                gt, pred, mask, beamformer, cfg.loss.beam_dynamic_range,
+                dt_us=args.dt_us)
         paths = save_bmode_visualizations(out, images, max_frames=min(8, gt.shape[0]))
         print(f"\nB-mode PNGs written to {out} ({len(paths)} files)")
         for p in paths[:4]:

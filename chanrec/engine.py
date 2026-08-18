@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Optional
 
 import torch
+import torch.nn.functional as F
 import yaml
 
 from .baselines import compare_baselines, format_comparison
@@ -148,16 +149,40 @@ class Trainer:
             hidden_mask=hidden)
         w_cycle = self.cfg.loss.w_cycle
         if w_cycle > 0:
-            even = self.core.mask_layer.frozen_mask
-            if even.numel() == 0:
-                even = self.core.mask_layer.hard_mask()
-            even = even.to(pred.dtype)
-            odd = 1.0 - even
-            cycle_out = self.core.reconstruct(pred * odd.view(1, 1, 1, -1), odd)
-            cyc = masked_nmse(cycle_out, gt, even.view(1, 1, 1, -1))
+            cyc = self._cycle_term(pred, gt)
             terms["cycle"] = float(cyc.detach())
             loss = loss + w_cycle * cyc
+        w_ei = self.cfg.loss.w_ei
+        if w_ei > 0 and self._densify():
+            L_ei = self._ei_term(pred)
+            terms["ei"] = float(L_ei.detach())
+            loss = loss + w_ei * L_ei
+        terms["total"] = float(loss.detach())
         return loss, terms
+
+    def _even_mask(self, pred: torch.Tensor) -> torch.Tensor:
+        even = self.core.mask_layer.frozen_mask
+        if even.numel() == 0:
+            even = self.core.mask_layer.hard_mask()
+        return even.to(pred.dtype)
+
+    def _cycle_term(self, pred: torch.Tensor, gt: torch.Tensor) -> torch.Tensor:
+        even = self._even_mask(pred)
+        odd = 1.0 - even
+        cycle_out = self.core.reconstruct(pred * odd.view(1, 1, 1, -1), odd)
+        return masked_nmse(cycle_out, gt, even.view(1, 1, 1, -1))
+
+    def _ei_term(self, pred: torch.Tensor) -> torch.Tensor:
+        """f(A T₁ x̂) ≈ T₁ x̂. T₁ = left-shift by 1 so invented odds land on even slots.
+
+        Shift-2 commutes with even-subsample and is already satisfied by linear fill;
+        that was the bug in the first d3pp1 draft. Sechaud/Chen EI needs a transform
+        that does *not* commute with A.
+        """
+        even = self._even_mask(pred)
+        shifted = F.pad(pred[..., 1:], (0, 1, 0, 0), mode="replicate")
+        pred2 = self.core.reconstruct(shifted * even.view(1, 1, 1, -1), even)
+        return masked_nmse(pred2[..., 1:-1], shifted[..., 1:-1])
 
     def _densify(self) -> bool:
         return self.cfg.data.task == "rx128_to_256" or self.cfg.loss.w_hidden > 0
@@ -244,14 +269,9 @@ class Trainer:
                                           batch.get("beam_ref"),
                                           hidden_mask=hidden)
                 if self.cfg.loss.w_cycle > 0:
-                    even = core.mask_layer.frozen_mask
-                    if even.numel() == 0:
-                        even = core.mask_layer.hard_mask()
-                    even = even.to(pred.dtype)
-                    odd = 1.0 - even
-                    cycle_out = core.reconstruct(pred * odd.view(1, 1, 1, -1), odd)
-                    terms["cycle"] = float(masked_nmse(
-                        cycle_out, gt, even.view(1, 1, 1, -1)).detach())
+                    terms["cycle"] = float(self._cycle_term(pred, gt).detach())
+                if self.cfg.loss.w_ei > 0 and self._densify():
+                    terms["ei"] = float(self._ei_term(pred).detach())
                 tracker.update(terms, gt.shape[0])
                 if self._densify():
                     extra = {}

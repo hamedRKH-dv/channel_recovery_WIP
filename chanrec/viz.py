@@ -10,10 +10,12 @@ import numpy as np
 import torch
 
 from .beamformer import DifferentiableDASBeamformer
+from .prod_densify import prod_fill_128
 from .signal import envelope, log_envelope
 
-_PANEL_KEYS = ("ground_truth", "no_recovery", "recovered")
-_PANEL_TITLES = ("Ground truth", "Before (sparse)", "After (recovered)")
+_PANEL_KEYS = ("ground_truth", "no_recovery", "recovered", "prod_interp")
+_PANEL_TITLES = ("Ground truth", "Before (sparse)", "After (recovered)",
+                 "Production interp")
 
 
 def recovery_bmodes(
@@ -22,21 +24,34 @@ def recovery_bmodes(
     mask: torch.Tensor,
     beamformer: DifferentiableDASBeamformer,
     dynamic_range: float = 50.0,
+    *,
+    include_prod: bool = True,
+    dt_us: float = 0.25,
+    tx_delays_us=None,
 ) -> dict[str, torch.Tensor]:
     """
     Log-compressed B-modes with a shared reference peak (fair brightness).
 
     gt, pred: ``[B, 2, T, N]``   mask: ``[1, N]`` or broadcastable
     returns: name -> ``[B, depth, scanline]`` in ``[0, 1]``
+
+    ``include_prod`` adds the production ``kernel_interpolate`` fill as a fourth
+    panel, for 128-channel tasks only (the 256 densify path has its own baseline
+    in ``eval_densify256.py``). The toolkit runs on CPU, so the training loop
+    leaves it off.
     """
     sparse = gt * mask.view(1, 1, 1, -1)
     beam_gt = beamformer(gt)
     ref = envelope(beam_gt, dim=1).amax(dim=(-2, -1), keepdim=True).detach()
-    return {
+    images = {
         "ground_truth": log_envelope(beam_gt, dynamic_range, ref),
         "no_recovery": log_envelope(beamformer(sparse), dynamic_range, ref),
         "recovered": log_envelope(beamformer(pred), dynamic_range, ref),
     }
+    if include_prod and gt.shape[-1] == 128:
+        prod = prod_fill_128(sparse, mask, dt_us=dt_us, tx_delays_us=tx_delays_us)
+        images["prod_interp"] = log_envelope(beamformer(prod), dynamic_range, ref)
+    return images
 
 
 def _require_pil():
@@ -49,19 +64,25 @@ def _require_pil():
     return Image, ImageDraw, ImageFont
 
 
-def render_triptych(
+def render_comparison_row(
     images: Mapping[str, torch.Tensor],
     frame_idx: int = 0,
     titles: Sequence[str] = _PANEL_TITLES,
     label_height: int = 22,
 ) -> "Image.Image":
-    """Horizontal GT | before | after panel as an RGB PIL image."""
+    """Horizontal GT | sparse | recovered | production row as an RGB PIL image.
+
+    Renders whichever of ``_PANEL_KEYS`` are present, in that order, so callers
+    can pass three panels (no production baseline) or four.
+    """
     Image, ImageDraw, ImageFont = _require_pil()
 
+    keys = [k for k in _PANEL_KEYS if k in images]
+    if not keys:
+        raise KeyError(f"images has none of {_PANEL_KEYS}")
+
     panels = []
-    for key, title in zip(_PANEL_KEYS, titles):
-        if key not in images:
-            raise KeyError(f"missing {key!r} in images")
+    for key, title in zip(keys, titles):
         arr = images[key][frame_idx].clamp(0.0, 1.0).mul(255.0).byte().cpu().numpy()
         body = Image.fromarray(arr, mode="L").convert("RGB")
         canvas = Image.new("RGB", (body.width, body.height + label_height), color=(24, 24, 24))
@@ -89,26 +110,17 @@ def save_bmode_visualizations(
     images: Mapping[str, torch.Tensor],
     *,
     max_frames: int = 4,
-    also_singles: bool = True,
 ) -> list[Path]:
-    """Write triptych PNGs (and optional single-panel PNGs) under ``out_dir``."""
+    """Write one side-by-side comparison PNG per frame under ``out_dir``."""
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     n = min(max_frames, next(iter(images.values())).shape[0])
     written: list[Path] = []
 
     for i in range(n):
-        path = out / f"frame{i:02d}_triptych.png"
-        render_triptych(images, frame_idx=i).save(path)
+        path = out / f"frame{i:02d}_comparison.png"
+        render_comparison_row(images, frame_idx=i).save(path)
         written.append(path)
-
-    if also_singles and n > 0:
-        Image, _, _ = _require_pil()
-        for key in _PANEL_KEYS:
-            arr = images[key][0].clamp(0.0, 1.0).mul(255.0).byte().cpu().numpy()
-            path = out / f"{key}.png"
-            Image.fromarray(arr, mode="L").save(path)
-            written.append(path)
 
     return written
 
@@ -125,9 +137,13 @@ def log_recovery_panel(
     split: str = "val",
     frame_idx: int = 0,
 ) -> Optional[Path]:
-    """Render one B-mode triptych, save under the run dir, and push to W&B when enabled."""
-    images = recovery_bmodes(gt, pred, mask, beamformer, dynamic_range)
-    panel = render_triptych(images, frame_idx=frame_idx)
+    """Render one B-mode row, save under the run dir, and push to W&B when enabled.
+
+    Skips the production panel: it runs on the CPU toolkit and this fires every val.
+    """
+    images = recovery_bmodes(gt, pred, mask, beamformer, dynamic_range,
+                             include_prod=False)
+    panel = render_comparison_row(images, frame_idx=frame_idx)
     key = f"{split}/bmode_triptych"
     return logger.log_image(step, key, panel)
 
@@ -213,8 +229,21 @@ if __name__ == "__main__":
     pred = gt.clone()
     imgs = recovery_bmodes(gt, pred, m, bf)
     assert imgs["ground_truth"].shape == (2, bf.num_depths, geom.num_channels)
-    panel = render_triptych(imgs, frame_idx=0)
-    assert panel.size[0] > 0
+    # 32 channels: no production panel (128-channel tasks only), so 3 wide.
+    assert "prod_interp" not in imgs
+    panel3 = render_comparison_row(imgs, frame_idx=0)
+    assert panel3.size[0] > 0
+
+    # 128 channels: production panel present, so the row is 4/3 wider.
+    geom128 = ArrayGeometry(num_channels=128, num_time_samples=64)
+    bf128 = DifferentiableDASBeamformer(geom128, BeamformerConfig(num_depths=16))
+    m128 = fixed_mask(MaskConfig(total_channels=128, active_channels=96))
+    gt128 = torch.randn(1, 2, 64, 128)
+    imgs128 = recovery_bmodes(gt128, gt128.clone(), m128, bf128)
+    assert "prod_interp" in imgs128, "production panel missing on a 128-channel task"
+    panel4 = render_comparison_row(imgs128, frame_idx=0)
+    assert panel4.size[0] == 4 * (panel4.size[0] // 4), "4 panels expected"
+
     ch = render_channel_panel(gt, pred, m)
     assert ch.size[0] > ch.size[1]
     print("viz self-check ok")

@@ -1,0 +1,34 @@
+# P0c — 64→128 randmask, warm-started from the 96→128 randmask checkpoint.
+#
+# Hypothesis: the 96 net learned a generalizable interpolation prior at a
+# tractable sparsity level (every 4th channel missing). Starting from those
+# CNN body weights should give a better 64 model than training from scratch —
+# the mask layer is re-pinned to the 64 task so only the conv filters transfer.
+#
+# Transfer mechanics (--init-from):
+#   - Conv body (stem, down1/2, bottleneck, expand, head, shuffle): all copied.
+#   - mask_layer.mask_weights / pin_bias / frozen_mask: shape (1,128), copied but
+#     immediately overwritten by _pin_task_mask(rx64_to_128) before any training.
+#   - No mismatched shapes expected; the 4 "skipped" keys in D4 logs were the
+#     256-grid mask keys — those don't exist here.
+#
+# Baseline to beat (from runs/deep_interp_rx64_randmask/baselines.json):
+#   learned_mask (64 from-scratch randmask):  rf_nmse_missing = 0.559 (val 8-frame)
+#   test re-score (scripts/evaluate.py):                         0.312
+#   prod / linear_interp:                                        1.550
+#   nearest_neighbor:                                            2.049
+#
+# Steps: 30k same as the from-scratch run (warmup 500 means first steps are
+# effectively a very low-lr pass — safe for pretrained weights).
+#
+# If val NMSE at step 5k is already < 0.45, halve max_steps and re-eval.
+#
+#   python scripts/train.py --config configs/deep_interp_rx64_randmask_from96.yaml \
+#       --init-from runs/deep_interp_rx96a_randmask/best.pt \
+#       --set runtime.wandb=true runtime.wandb_project=chanrec
+
+_base_: deep_interp_rx64_randmask.yaml
+
+runtime:
+  out_dir: runs/deep_interp_rx64_randmask_from96
+  wandb_run: rx64_randmask_from96

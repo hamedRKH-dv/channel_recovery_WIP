@@ -1,0 +1,18 @@
+# P0c — 64→128 W-CBADL, warm-started from the 96 W-CBADL randmask checkpoint.
+#
+# Same architecture as P0b so Haar/CBAM weights load. Mask logits are (1,128)
+# on both sides; _pin_task_mask(rx64_to_128) overwrites them before training.
+# Half LR: fine-tune, not scratch. Control is P0b (same YAML without --init-from).
+#
+#   python scripts/train.py --config configs/deep_interp_rx64_randmask_wcbadl_from96.yaml \
+#       --init-from runs/deep_interp_rx96a_randmask_wcbadl/best.pt \
+#       --set runtime.wandb=true runtime.wandb_project=chanrec
+
+_base_: deep_interp_rx64_randmask_wcbadl.yaml
+
+optim:
+  net_lr: 1.0e-4
+
+runtime:
+  out_dir: runs/deep_interp_rx64_randmask_wcbadl_from96
+  wandb_run: rx64_wcbadl_from96

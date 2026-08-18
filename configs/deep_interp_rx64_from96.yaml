@@ -1,0 +1,23 @@
+# P0c — 64→128 warm-started from the 96→128 randmask checkpoint.
+#
+# Motivation: the 96 randmask net (val 0.225, test 0.241) already knows how to
+# fill sparse channels with the correct phase. All 45 weight tensors are
+# shape-identical to the 64 config — full transfer, zero keys skipped.
+# Fine-tuning from that starting point should converge faster and deeper than
+# the from-scratch 64 run (val 0.559, test 0.312).
+#
+# Half LR for fine-tuning; everything else inherited from rx64_randmask.
+# Scored on the pinned even-64 layout (baselines.json) and --split test.
+#
+#   python scripts/train.py --config configs/deep_interp_rx64_from96.yaml \
+#       --init-from runs/deep_interp_rx96a_randmask/best.pt \
+#       --set runtime.wandb=true runtime.wandb_project=chanrec
+
+_base_: deep_interp_rx64_randmask.yaml
+
+optim:
+  net_lr: 1.0e-4   # half default; fine-tune from 96 weights, not scratch
+
+runtime:
+  out_dir: runs/deep_interp_rx64_from96
+  wandb_run: rx64_from96

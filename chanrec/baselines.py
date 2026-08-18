@@ -10,6 +10,7 @@ from .beamformer import DifferentiableDASBeamformer
 from .mask import fixed_mask
 from .metrics import evaluate
 from .model import ReceiverChannelRecoveryNet
+from .prod_densify import prod_fill_128
 
 EPS = 1e-12
 
@@ -70,21 +71,27 @@ def linear_interp_fill(sparse_iq: torch.Tensor, mask: torch.Tensor) -> torch.Ten
 @torch.no_grad()
 def compare_baselines(model: ReceiverChannelRecoveryNet, gt: torch.Tensor,
                       beamformer: Optional[DifferentiableDASBeamformer] = None,
-                      generator: Optional[torch.Generator] = None) -> dict:
+                      generator: Optional[torch.Generator] = None,
+                      dt_us: float = 0.25,
+                      tx_delays_us=None) -> dict:
     """
     The comparison that supports the claim.
 
     Classical fills (under the *learned* layout unless you freeze a published keep_idx):
       no_recovery        sub-sampled array as acquired (NMSE_missing = 1 by construction)
-      nearest_neighbor   fair classical baseline on phase-incoherent real IQ
-      linear_interp      strong on synthetic coherent fields; weak / harmful on Immersion UT
+      nearest_neighbor   copy-nearest baseline on phase-incoherent real IQ
+      linear_interp      I/Q spatial lerp (no delay shift); often worse than zero-fill on
+                         Immersion UT — kept as an ablation, not the headline number
+      prod_interp        production kernel_interpolate: spatial lerp + TX-delay time shift.
+                         With tx_delays_us=None (default) uses zero delays — exact for
+                         ZeroAngle, approximation for steered. This is the bar to beat.
 
     Network rows:
       learned_mask       trained weights + current/frozen layout
       uniform_mask / random_mask   same weights on unlearned layouts (layout vs network)
 
-    Headline on real data: beat ``nearest_neighbor`` on ``rf_nmse_missing`` and phase.
-    Beating only ``linear_interp`` on Immersion UT proves nothing.
+    Headline on real data: beat ``prod_interp`` on ``rf_nmse_missing`` and phase.
+    ``nearest_neighbor`` and ``linear_interp`` remain for ablation context.
     """
     was_training = model.training
     model.eval()
@@ -107,6 +114,9 @@ def compare_baselines(model: ReceiverChannelRecoveryNet, gt: torch.Tensor,
                 nearest_neighbor_fill(sparse, mask), gt, mask, beamformer)
             results["linear_interp"] = evaluate(
                 linear_interp_fill(sparse, mask), gt, mask, beamformer)
+            results["prod_interp"] = evaluate(
+                prod_fill_128(sparse, mask, dt_us=dt_us, tx_delays_us=tx_delays_us),
+                gt, mask, beamformer)
     if was_training:
         model.train()
     return results
@@ -116,7 +126,7 @@ def format_comparison(results: dict, keys: Optional[list[str]] = None) -> str:
     keys = keys or ["rf_nmse_missing", "chan_corr_missing", "phase_rmse_missing_rad",
                     "phase_valid_frac", "bmode_ssim"]
     keys = [k for k in keys if any(k in v for v in results.values())]
-    order = ["no_recovery", "nearest_neighbor", "linear_interp",
+    order = ["no_recovery", "nearest_neighbor", "linear_interp", "prod_interp",
              "uniform_mask", "random_mask", "learned_mask"]
     rows = [f"{'method':<18}" + "".join(f"{k:>24}" for k in keys)]
     for name in order:

@@ -7,6 +7,7 @@ from typing import Optional, Sequence
 
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 
 from .align import rotate_iq, rotation_planes
 from .geometry import ArrayGeometry
@@ -26,6 +27,7 @@ class NetConfig:
     #        Better phase fidelity on the measured channels.
     # True : literal blueprint -- Conv2d(feat, 2*4) then shuffle straight to [B,2,T,128].
     dc_mode: str = "replace"       # "replace" (hard data consistency) | "residual" | "none"
+    prod_init: bool = False        # densify: seed odd holes with linear fill; net learns residual
     align_moveout: bool = False
     # Run the network in the moveout-compensated domain (see chanrec/align.py). Raises lag-1
     # complex correlation across the aperture from ~0.24 to ~0.32 on the Immersion UT freeze,
@@ -74,6 +76,17 @@ class ReceiverChannelRecoveryNet(nn.Module):
             self._build_dilated(net_cfg, in_ch)
         else:
             raise ValueError(f"unknown net.arch {net_cfg.arch!r}; use 'dilated' or 'wcbadl'")
+        if net_cfg.prod_init:
+            self._zero_output_head()
+
+    def _zero_output_head(self) -> None:
+        """Last conv → 0 so reconstruct equals the prod fill at step 0 (residual starts at 0)."""
+        last = self.head[-1] if self.head is not None else None
+        if last is None or not isinstance(last, nn.Conv2d):
+            return
+        nn.init.zeros_(last.weight)
+        if last.bias is not None:
+            nn.init.zeros_(last.bias)
 
     def _build_dilated(self, net_cfg: NetConfig, in_ch: int) -> None:
         w = net_cfg.width
@@ -112,6 +125,8 @@ class ReceiverChannelRecoveryNet(nn.Module):
 
     def reconstruct(self, sparse_iq: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
         """Inpaint an already-masked tensor. Use this for baselines and at inference."""
+        if self.cfg.prod_init:
+            sparse_iq = _maybe_fill_prod_odds(sparse_iq, mask)
         b, _, t, n = sparse_iq.shape
         aligned = self.align_cos is not None
         # exp(+i*phi) has unit modulus, so unmeasured channels stay exactly zero and the
@@ -159,3 +174,22 @@ class ReceiverChannelRecoveryNet(nn.Module):
 def build_model(mask_cfg: MaskConfig, net_cfg: NetConfig,
                 geom: Optional[ArrayGeometry] = None) -> ReceiverChannelRecoveryNet:
     return ReceiverChannelRecoveryNet(mask_cfg, net_cfg, geom)
+
+
+def fill_prod_odds(sparse_iq: torch.Tensor) -> torch.Tensor:
+    """Linear-interp odd slots from adjacent evens. Zero-delay prod_linear_densify_256."""
+    evens = sparse_iq[..., 0::2]
+    right = F.pad(evens[..., 1:], (0, 1, 0, 0), mode="replicate")
+    filled = sparse_iq.clone()
+    filled[..., 1::2] = 0.5 * (evens + right)
+    return filled
+
+
+def _maybe_fill_prod_odds(sparse_iq: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
+    """Apply fill_prod_odds only when evens are measured and odds are holes (not cycle)."""
+    m = mask.reshape(-1)
+    if m.numel() < 4:
+        return sparse_iq
+    if float(m[0::2].mean()) > 0.5 and float(m[1::2].mean()) < 0.5:
+        return fill_prod_odds(sparse_iq)
+    return sparse_iq
