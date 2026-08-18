@@ -10,6 +10,7 @@ the design, so a failure is a real regression rather than a style preference.
 from __future__ import annotations
 
 import math
+import os
 import sys
 from pathlib import Path
 
@@ -794,6 +795,60 @@ def test_wandb_merges_channel_and_bmode_at_same_step():
         assert "val/bmode_triptych" in keys
         assert "val/nmse_hidden_evens" in keys
         logger.close()
+
+
+def test_wandb_skipped_without_api_key():
+    """No key → do not call wandb.init (it prompts, then dies if ~/.netrc is a dir)."""
+    import tempfile
+
+    import wandb
+
+    from chanrec.utils import RunLogger
+
+    called = []
+    real_init, real_login = wandb.init, wandb.login
+    old = os.environ.pop("WANDB_API_KEY", None)
+    wandb.init = lambda **k: called.append(k)
+    wandb.login = lambda **k: False
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            logger = RunLogger(tmp, wandb_cfg={"project": "chanrec"})
+            assert logger.wandb is None
+            assert called == []
+            logger.close()
+    finally:
+        wandb.init, wandb.login = real_init, real_login
+        if old is None:
+            os.environ.pop("WANDB_API_KEY", None)
+        else:
+            os.environ["WANDB_API_KEY"] = old
+
+
+def test_wandb_init_error_falls_back_to_csv():
+    import tempfile
+
+    import wandb
+
+    from chanrec.utils import RunLogger
+
+    def boom(**_k):
+        raise RuntimeError("Unable to read /home/hamedr/.netrc: Is a directory")
+
+    real_init = wandb.init
+    old = os.environ.get("WANDB_API_KEY")
+    os.environ["WANDB_API_KEY"] = "dummy"
+    wandb.init = boom
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            logger = RunLogger(tmp, wandb_cfg={"project": "chanrec"})
+            assert logger.wandb is None
+            logger.close()
+    finally:
+        wandb.init = real_init
+        if old is None:
+            os.environ.pop("WANDB_API_KEY", None)
+        else:
+            os.environ["WANDB_API_KEY"] = old
 
 
 def test_scatter_even_and_rx128_to_256_keep():

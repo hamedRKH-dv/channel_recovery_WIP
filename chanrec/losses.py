@@ -180,10 +180,26 @@ class ChannelRecoveryLoss(nn.Module):
         `target_beam_img` / `target_beam_ref` let a cached dataset supply the ground-truth
         B-mode, halving the beamformer cost per step: the reference image depends only on the
         target, so recomputing it every epoch is pure waste.
+
+        When the network operates on stacked multi-angle inputs (n_angles > 1) the tensors
+        are ``[B, 2*n_angles, T, N]``.  The IQ-NMSE is computed on the full tensor (the same
+        spatial mask broadcasts to all angle pairs).  The beamformer and coherence terms fold
+        angles into the batch dimension so they see standard ``[B', 2, T, N]`` inputs.
         """
         cfg = self.cfg
         n = target_iq.shape[-1]
+        n_ch = target_iq.shape[1]                                  # 2 or 2*n_angles
+        n_angles = n_ch // 2
         m = mask.detach().view(1, 1, 1, n).to(target_iq.dtype)
+
+        # Views used by beamformer / coherence — fold angles into batch when n_angles > 1.
+        if n_angles > 1:
+            B = target_iq.shape[0]
+            pred_2ch = pred_iq.view(B * n_angles, 2, *pred_iq.shape[2:])
+            gt_2ch = target_iq.view(B * n_angles, 2, *target_iq.shape[2:])
+        else:
+            pred_2ch = pred_iq
+            gt_2ch = target_iq
 
         # Normalised per region rather than with one blended weight map: a single denominator
         # would be dominated by the measured channels' energy, so under dc_mode="replace" --
@@ -205,26 +221,26 @@ class ChannelRecoveryLoss(nn.Module):
 
         if cfg.w_dtw > 0:
             terms["dtw"] = neighbor_soft_dtw(
-                pred_iq, target_iq, max_lag=cfg.dtw_max_lag, gamma=cfg.dtw_gamma)
+                pred_2ch, gt_2ch, max_lag=cfg.dtw_max_lag, gamma=cfg.dtw_gamma)
             total = total + cfg.w_dtw * terms["dtw"]
 
         if self.beamformer is not None and cfg.w_beam > 0 and use_beam:
             if target_beam_img is None:
-                beam_t = self.beamformer(target_iq)
+                beam_t = self.beamformer(gt_2ch)
                 ref = envelope(beam_t, dim=1).amax(dim=(-2, -1), keepdim=True).detach()
                 img_t = log_envelope(beam_t, cfg.beam_dynamic_range, ref)
             else:
                 img_t, ref = target_beam_img, target_beam_ref
-            img_p = log_envelope(self.beamformer(pred_iq), cfg.beam_dynamic_range, ref)
+            img_p = log_envelope(self.beamformer(pred_2ch), cfg.beam_dynamic_range, ref)
             terms["beam"] = F.mse_loss(img_p, img_t) / img_t.var().detach().clamp_min(EPS)
             total = total + cfg.w_beam * terms["beam"]
 
         if cfg.w_coherence > 0:
-            terms["coherence"] = self.coherence(pred_iq, target_iq)
+            terms["coherence"] = self.coherence(pred_2ch, gt_2ch)
             total = total + cfg.w_coherence * terms["coherence"]
 
         if cfg.w_kspace > 0:
-            terms["kspace"] = kspace_loss(pred_iq, target_iq)
+            terms["kspace"] = kspace_loss(pred_2ch, gt_2ch)
             total = total + cfg.w_kspace * terms["kspace"]
 
         terms["total"] = total

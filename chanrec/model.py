@@ -34,6 +34,10 @@ class NetConfig:
     # which is the quantity channel interpolation actually depends on. Needs the geometry, so
     # build with build_model(..., geom=cfg.geometry). Losses and metrics stay in raw I/Q.
     arch: str = "dilated"          # "dilated" (default) | "wcbadl" (Haar U-Net + CBAM)
+    n_angles: int = 1
+    # Number of steering angles fused in one forward pass (1 = single-angle, 3 = Zero+Neg+Pos).
+    # When n_angles=3 the network expects [B, 6, T, N] input and produces [B, 6, T, N] output
+    # (two IQ channels per angle).  align_moveout must be False for n_angles > 1.
 
 
 class ReceiverChannelRecoveryNet(nn.Module):
@@ -59,13 +63,16 @@ class ReceiverChannelRecoveryNet(nn.Module):
             if geom is None:
                 raise ValueError("net.align_moveout=true needs the array geometry: "
                                  "build_model(mask_cfg, net_cfg, geom=cfg.geometry)")
+            if net_cfg.n_angles > 1:
+                raise ValueError("net.align_moveout is not supported with net.n_angles > 1")
             cos, sin = rotation_planes(geom)
             self.register_buffer("align_cos", cos)
             self.register_buffer("align_sin", sin)
         else:
             self.align_cos = self.align_sin = None
 
-        in_ch = 3 if net_cfg.feed_mask else 2
+        n_iq = 2 * net_cfg.n_angles          # IQ channels: 2 for single, 6 for 3-angle
+        in_ch = n_iq + 1 if net_cfg.feed_mask else n_iq
         if net_cfg.arch == "wcbadl":
             from .wcbadl import WCBADLBody
             self.body = WCBADLBody(in_ch, net_cfg.width, net_cfg.pad_mode)
@@ -112,14 +119,15 @@ class ReceiverChannelRecoveryNet(nn.Module):
         )
         self.bottleneck = blk(4 * w, 4 * w)
 
+        n_out = 2 * net_cfg.n_angles   # output IQ channels (2 single-angle, 6 three-angle)
         if net_cfg.direct_shuffle_output:
-            self.expand = nn.Conv2d(4 * w, 2 * 4, 3, padding=1, padding_mode=net_cfg.pad_mode)
+            self.expand = nn.Conv2d(4 * w, n_out * 4, 3, padding=1, padding_mode=net_cfg.pad_mode)
             self.head = None
         else:
             self.expand = nn.Conv2d(4 * w, w * 4, 3, padding=1, padding_mode=net_cfg.pad_mode)
             self.head = nn.Sequential(
                 blk(2 * w, w),
-                nn.Conv2d(w, 2, 3, padding=1, padding_mode=net_cfg.pad_mode),
+                nn.Conv2d(w, n_out, 3, padding=1, padding_mode=net_cfg.pad_mode),
             )
         self.shuffle = ChannelPixelShuffle1D(4)
 

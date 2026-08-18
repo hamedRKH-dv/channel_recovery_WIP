@@ -1,6 +1,7 @@
 #!/usr/bin/env python
 """
-Channel-domain visualization: sparse | pred | GT | |pred-GT| per steering profile.
+Channel-domain visualization: sparse | prod tx | pred | GT | |prod-GT| | |pred-GT|
+per steering profile.
 
 One figure per (inspection, clip, frame): rows are the profiles available for that
 frame (ZeroAngle / NegAngle / PosAngle), columns are the sub-sampled input, the
@@ -23,6 +24,7 @@ import torch
 
 from chanrec import Config, build_model
 from chanrec.deep_interp import build_frame_rows, remap_shard_path
+from chanrec.prod_densify import prod_fill_128
 from chanrec.utils import resolve_device, set_seed
 
 _PROFILE_ORDER = {"ZeroAngle": 0, "NegAngle": 1, "PosAngle": 2}
@@ -84,9 +86,9 @@ def main() -> int:
         inspection, clip, frame_idx = key
         profs = sorted(groups[key], key=lambda r: _PROFILE_ORDER.get(r["profile"], 9))
         n_rows = len(profs)
-        fig, axes = plt.subplots(n_rows, 4, figsize=(13, 3.2 * n_rows),
+        fig, axes = plt.subplots(n_rows, 6, figsize=(19, 3.2 * n_rows),
                                  squeeze=False, constrained_layout=True)
-        drop_nrmses, kept_errs = [], []
+        drop_nrmses, prod_nrmses, kept_errs = [], [], []
 
         for pi, row in enumerate(profs):
             frame = _load_frame(row, release_root)           # (N, T) complex
@@ -98,32 +100,40 @@ def main() -> int:
             with torch.no_grad():
                 sparse = iq * mask.view(1, 1, 1, -1)
                 pred = model.reconstruct(sparse, mask)
+                prod = prod_fill_128(sparse, mask, dt_us=0.25)
 
             def _env(t: torch.Tensor) -> np.ndarray:
                 # [1,2,T,N] -> (N,T) magnitude at raw amplitude scale
                 e = torch.sqrt(t[0, 0] ** 2 + t[0, 1] ** 2) * peak
                 return e.T.cpu().numpy()
 
-            env_sparse, env_pred, env_gt = _env(sparse), _env(pred), _env(iq)
-            err = np.abs(env_pred - env_gt)
+            env_sparse, env_prod, env_pred, env_gt = (
+                _env(sparse), _env(prod), _env(pred), _env(iq))
+            err_pred = np.abs(env_pred - env_gt)
+            err_prod = np.abs(env_prod - env_gt)
 
             missing = mask_np < 0.5
             gt_m = env_gt[missing]
-            drop_nrmse = float(np.linalg.norm(env_pred[missing] - gt_m)
-                               / np.linalg.norm(gt_m).clip(min=1e-12))
+            denom = np.linalg.norm(gt_m).clip(min=1e-12)
+            drop_nrmse = float(np.linalg.norm(env_pred[missing] - gt_m) / denom)
+            prod_nrmse = float(np.linalg.norm(env_prod[missing] - gt_m) / denom)
             kept = ~missing
             kept_err = float(np.abs(env_pred[kept] - env_gt[kept]).max())
             drop_nrmses.append(drop_nrmse)
+            prod_nrmses.append(prod_nrmse)
             kept_errs.append(kept_err)
 
             vmax = env_gt.max()
-            titles = ("sparse", "pred", "GT", "|pred-GT|")
-            for ci, (img, cmap, vm) in enumerate([
+            titles = ("sparse", "prod tx", "pred", "GT", "|prod-GT|", "|pred-GT|")
+            panels = [
                 (env_sparse, "viridis", vmax),
+                (env_prod, "viridis", vmax),
                 (env_pred, "viridis", vmax),
                 (env_gt, "viridis", vmax),
-                (err, "magma", None),
-            ]):
+                (err_prod, "magma", None),
+                (err_pred, "magma", None),
+            ]
+            for ci, (img, cmap, vm) in enumerate(panels):
                 ax = axes[pi][ci]
                 im = ax.imshow(img, aspect="auto", origin="lower", cmap=cmap,
                                vmin=0, vmax=vm, interpolation="nearest")
@@ -135,11 +145,12 @@ def main() -> int:
                     ax.set_yticklabels([])
                 if pi == n_rows - 1 and ci == 0:
                     ax.set_xlabel("time sample")
-            fig.colorbar(im, ax=axes[pi][3], fraction=0.05)
+            fig.colorbar(im, ax=axes[pi][5], fraction=0.05)
 
         fig.suptitle(
             f"[{gi}] {inspection}  clip={clip}  frame={frame_idx}  "
-            f"drop_nrmse={np.mean(drop_nrmses):.3f}  kept_err={max(kept_errs):.2e}",
+            f"pred_nrmse={np.mean(drop_nrmses):.3f}  "
+            f"prod_nrmse={np.mean(prod_nrmses):.3f}  kept_err={max(kept_errs):.2e}",
             fontsize=11,
         )
         path = out_dir / f"{args.split}_{inspection}_{clip}_f{frame_idx}.png"

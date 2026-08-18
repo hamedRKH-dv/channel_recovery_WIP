@@ -132,6 +132,26 @@ class ModelEMA:
         return ModelEMA._Swap(self, model)
 
 
+def _redirect_netrc_if_broken() -> Optional[str]:
+    """If ``~/.netrc`` is a directory, point ``NETRC`` at a real file wandb can write."""
+    broken = Path.home() / ".netrc"
+    if not broken.is_dir():
+        return None
+    alt = Path.home() / ".config" / "wandb" / "netrc"
+    alt.parent.mkdir(parents=True, exist_ok=True)
+    if not alt.exists():
+        alt.touch(mode=0o600)
+    os.environ["NETRC"] = str(alt)
+    return str(alt)
+
+
+def _wandb_login_hint(netrc_path: Optional[str]) -> str:
+    if netrc_path:
+        return (f"~/.netrc is a directory. Run:  export NETRC={netrc_path} && wandb login"
+                "  (or set WANDB_API_KEY). CSV/JSONL only until then.")
+    return "Run `wandb login` or set WANDB_API_KEY. CSV/JSONL only until then."
+
+
 class RunLogger:
     """
     Console + CSV + JSONL. TensorBoard / W&B are optional extras (soft imports).
@@ -166,6 +186,7 @@ class RunLogger:
         # Keep W&B's on-disk run dir under out_dir. A bare ./wandb/ in the project root
         # shadows the real package once scripts/_bootstrap puts ROOT on sys.path.
         os.environ.setdefault("WANDB_DIR", str(self.dir))
+        netrc_hint = _redirect_netrc_if_broken()
         try:
             import wandb
         except ImportError as exc:
@@ -177,14 +198,29 @@ class RunLogger:
                 f"import wandb resolved to {list(shadowed)} which is not the Weights & Biases "
                 f"package (no .init). Delete/rename that local wandb/ folder and retry."
             )
-        run = wandb.init(
-            project=wandb_cfg.get("project") or "chanrec",
-            entity=wandb_cfg.get("entity") or None,
-            name=wandb_cfg.get("name") or self.dir.name,
-            dir=str(self.dir),
-            config=config,
-            resume="allow",
-        )
+        # ~/.netrc is a directory on this machine; wandb.login would prompt then crash.
+        # timeout=0: use existing creds (WANDB_API_KEY or NETRC file), never prompt.
+        try:
+            logged_in = bool(os.environ.get("WANDB_API_KEY")) or bool(
+                wandb.login(timeout=0, verify=False))
+        except Exception as exc:                         # noqa: BLE001
+            print(f"wandb login failed ({exc}); {_wandb_login_hint(netrc_hint)}")
+            return
+        if not logged_in:
+            print(f"Not logged in to W&B. {_wandb_login_hint(netrc_hint)}")
+            return
+        try:
+            run = wandb.init(
+                project=wandb_cfg.get("project") or "chanrec",
+                entity=wandb_cfg.get("entity") or None,
+                name=wandb_cfg.get("name") or self.dir.name,
+                dir=str(self.dir),
+                config=config,
+                resume="allow",
+            )
+        except Exception as exc:                         # noqa: BLE001
+            print(f"wandb init failed ({exc}); logging to CSV/JSONL only")
+            return
         self.wandb = wandb
         self.wandb_url = getattr(run, "url", None) or getattr(run, "get_url", lambda: None)()
         if self.wandb_url:

@@ -3,10 +3,16 @@
 Reads the Immersion UT freeze under ``data/deep-interpolation/v0.1`` (or any sync of
 ``s3://dv-ml-data/deep-interpolation/releases/v0.1/``).
 
-Tensor contract (matches the freeze README):
-  Zarr ``iq`` : complex64, shape ``(N_frames, 128, 204)`` — (frame, channel, sample)
-  Dataset out : float32 ``[2, T, N]`` = ``[2, 204, 128]`` I/Q, or ``[2, 204, 256]``
-  when the ``rx128_to_256`` task scatters the stored 128 onto even slots.
+Tensor contracts (match the freeze README):
+  Single-angle (DeepInterpDataset):
+    Zarr ``iq`` : complex64, shape ``(N_frames, 128, 204)`` — (frame, channel, sample)
+    Dataset out : float32 ``[2, T, N]`` = ``[2, 204, 128]`` I/Q
+
+  Three-angle (ThreeAngleDataset):
+    Dataset out : float32 ``[6, T, N]`` — three angle pairs stacked along the channel
+    axis.  Layout is controlled by ``iq_layout``:
+      "paired"  → [I₀, Q₀, I₁, Q₁, I₂, Q₂]  (Zero / Neg / Pos adjacent in pairs)
+      "split"   → [I₀, I₁, I₂, Q₀, Q₁, Q₂]  (all I-channels first, then all Q)
 
 CSV ``shard_path`` values are Windows absolute paths from the build machine; always remap
 via :func:`remap_shard_path` before opening a store.
@@ -16,7 +22,7 @@ from __future__ import annotations
 
 import csv
 from pathlib import Path
-from typing import Optional, Sequence
+from typing import Literal, Optional, Sequence
 
 import numpy as np
 import torch
@@ -30,6 +36,12 @@ _DEDUP_PARTS = (
     "base_128_lab_steered_dedup.csv",
     "base_128_run_zero_angle_dedup.csv",
     "base_128_run_steered_dedup.csv",
+)
+
+# Three-angle manifests: each row has shard_path_zero / shard_path_neg / shard_path_pos.
+_3CH_DEDUP_PARTS = (
+    "base_128_lab_zero_steered_3ch_dedup.csv",
+    "base_128_run_zero_steered_3ch_dedup.csv",
 )
 
 # Keep rules from configs/sampling_patterns.yaml. 128-grid tasks use n in 0..127;
@@ -241,3 +253,153 @@ def probe_frames(
         release_root, split=split, sources=sources, max_frames=max(n, 1), seed=seed,
         out_channels=out_channels, profiles=profiles)
     return torch.stack([ds[i]["iq"] for i in range(min(n, len(ds)))])
+
+
+# ---------------------------------------------------------------------------
+# Three-angle dataset (Zero + Neg + Pos aligned triples → [6, T, N])
+# ---------------------------------------------------------------------------
+
+def build_3ch_frame_rows(
+    release_root: str | Path,
+    split: str,
+    sources: Sequence[str] = ("lab", "run"),
+    max_frames: Optional[int] = None,
+    seed: int = 0,
+    profiles: Optional[Sequence[str]] = None,
+) -> list[dict]:
+    """
+    Triple rows for ``split`` ∈ {train, val, test}.
+
+    Each row has ``shard_path_zero``, ``shard_path_neg``, ``shard_path_pos`` and
+    ``frame_idx`` — one physical shot captured at three steering angles.
+    """
+    root = Path(release_root)
+    if split not in ("train", "val", "test"):
+        raise ValueError(f"split must be train|val|test, got {split!r}")
+    assignments = load_split_assignments(root)
+    wanted = set(sources)
+    wanted_profiles = set(profiles) if profiles else None
+    rows: list[dict] = []
+    for part in _3CH_DEDUP_PARTS:
+        path = root / "manifests" / part
+        if not path.exists():
+            continue
+        with path.open(newline="") as f:
+            for r in csv.DictReader(f):
+                if r.get("source") not in wanted:
+                    continue
+                if wanted_profiles is not None and r.get("profile") not in wanted_profiles:
+                    continue
+                if assignments.get(r["inspection_id"]) != split:
+                    continue
+                rows.append(r)
+
+    if max_frames is not None and len(rows) > max_frames:
+        g = torch.Generator().manual_seed(seed)
+        perm = torch.randperm(len(rows), generator=g).tolist()
+        rows = [rows[i] for i in perm[:max_frames]]
+    return rows
+
+
+class ThreeAngleDataset(Dataset):
+    """
+    One item = one physical shot at three steering angles, stacked as ``{"iq": [6, T, N]}``.
+
+    Layout is controlled by ``iq_layout``:
+      ``"paired"``  →  ``[I₀, Q₀, I₁, Q₁, I₂, Q₂]``  (Zero / Neg / Pos pairs adjacent)
+      ``"split"``   →  ``[I₀, I₁, I₂, Q₀, Q₁, Q₂]``  (I-block then Q-block)
+
+    The same physical channels are missing in all three angles, so one mask applies to all.
+    Opens Zarr stores lazily; caches the last three handles (one per angle family) to avoid
+    reopening on every ``__getitem__`` when frames are accessed in clip order.
+    """
+
+    def __init__(
+        self,
+        release_root: str | Path,
+        split: str = "train",
+        sources: Sequence[str] = ("lab", "run"),
+        max_frames: Optional[int] = None,
+        seed: int = 0,
+        expected_channels: int = 128,
+        expected_samples: int = 204,
+        iq_layout: Literal["paired", "split"] = "paired",
+        profiles: Optional[Sequence[str]] = None,
+    ):
+        try:
+            import zarr  # noqa: F401
+        except ImportError as exc:
+            raise ImportError(
+                "ThreeAngleDataset requires zarr (format 2) and numcodecs: "
+                'pip install "zarr>=2.16,<3" numcodecs'
+            ) from exc
+
+        if iq_layout not in ("paired", "split"):
+            raise ValueError(f"iq_layout must be 'paired' or 'split', got {iq_layout!r}")
+
+        self.release_root = Path(release_root).resolve()
+        if not (self.release_root / "processed" / "base_128").is_dir():
+            raise FileNotFoundError(
+                f"no processed/base_128 under {self.release_root}; sync the freeze first"
+            )
+        self.expected_channels = expected_channels
+        self.expected_samples = expected_samples
+        self.iq_layout = iq_layout
+        self.rows = build_3ch_frame_rows(
+            self.release_root, split, sources, max_frames, seed, profiles=profiles)
+        if not self.rows:
+            raise ValueError(
+                f"no 3-angle triples for split={split!r} sources={list(sources)} under "
+                f"{self.release_root}"
+            )
+        # Per-angle Zarr cache: keyed by shard_path string, value is zarr array.
+        self._cache: dict[str, object] = {}
+
+    def __len__(self) -> int:
+        return len(self.rows)
+
+    def _open_iq(self, shard_path: str):
+        import zarr
+
+        if shard_path not in self._cache:
+            store = remap_shard_path(shard_path, self.release_root)
+            if not store.exists():
+                raise FileNotFoundError(store)
+            group = zarr.open_group(str(store), mode="r")
+            arr = group["iq"]
+            shape = arr.shape
+            if shape[1] != self.expected_channels or shape[2] != self.expected_samples:
+                raise ValueError(
+                    f"{store}: expected (*, {self.expected_channels}, "
+                    f"{self.expected_samples}), got {shape}"
+                )
+            # Keep only last 8 stores open to bound memory usage.
+            if len(self._cache) >= 8:
+                self._cache.pop(next(iter(self._cache)))
+            self._cache[shard_path] = arr
+        return self._cache[shard_path]
+
+    def _load_angle(self, shard_path: str, frame_idx: int) -> torch.Tensor:
+        """Return ``[2, T, N]`` float32 I/Q for one angle."""
+        arr = self._open_iq(shard_path)
+        frame = np.asarray(arr[frame_idx], dtype=np.complex64)
+        return complex_frame_to_iq(frame)
+
+    def __getitem__(self, index: int) -> dict:
+        row = self.rows[index]
+        idx = int(row["frame_idx"])
+        iq_z = self._load_angle(row["shard_path_zero"], idx)   # [2, T, N]
+        iq_n = self._load_angle(row["shard_path_neg"],  idx)
+        iq_p = self._load_angle(row["shard_path_pos"],  idx)
+
+        if self.iq_layout == "paired":
+            # [I₀, Q₀, I₁, Q₁, I₂, Q₂]  — each pair is a contiguous block
+            iq = torch.cat([iq_z, iq_n, iq_p], dim=0)          # [6, T, N]
+        else:  # split
+            # [I₀, I₁, I₂, Q₀, Q₁, Q₂]  — I-block then Q-block
+            iq = torch.cat([
+                iq_z[0:1], iq_n[0:1], iq_p[0:1],               # I channels
+                iq_z[1:2], iq_n[1:2], iq_p[1:2],               # Q channels
+            ], dim=0)                                            # [6, T, N]
+
+        return {"iq": iq}
