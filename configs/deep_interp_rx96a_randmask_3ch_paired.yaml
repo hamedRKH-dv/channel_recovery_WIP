@@ -1,0 +1,57 @@
+# Three-angle fusion: Zero + Neg + Pos angles concatenated as a single [6, T, N] input.
+#
+# IQ layout: "paired"  →  [I₀, Q₀, I₁, Q₁, I₂, Q₂]
+#   Angle pairs sit side-by-side in the channel axis.  This is the natural layout when the
+#   network should learn to exploit correlation between I and Q of the SAME angle before
+#   attending to other angles; the stem receptive field covers one full angle at kernel 3.
+#
+# Network: stem in_ch=7 (6 IQ + 1 mask), head out_ch=6.  The same rx96a binary mask applies
+#   to all three angles simultaneously (same physical array, same firing pattern).
+#
+# Loss: IQ-NMSE over all 6 channels (mask broadcasts); beamformer and coherence terms fold
+#   angles into the batch dimension so they see standard [B', 2, T, N] tensors.
+#
+# Weight transfer from the single-angle best.pt is NOT supported (stem shape mismatch);
+#   train from scratch.
+#
+# Why 3-angle helps:
+#   The same physical scatterer appears in all three angles at a predictable lateral shift.
+#   A joint network can cross-reference to resolve the angle-dependent diffraction pattern
+#   at the gap channels, recovering phase information that no single-angle inpainter has.
+#
+# Trade-offs vs single-angle:
+#   + Denser supervision signal: 3× the missing-channel targets per physical shot.
+#   + Cross-angle context for ambiguous gap interpolation.
+#   - Requires all three angles at inference (cannot deploy on zero-angle-only captures).
+#   - 3× memory per sample; use accum_steps to maintain effective batch size.
+#   - Only 22 141 aligned triples vs ~67 k individual frames.
+#
+#   python scripts/train.py --config configs/deep_interp_rx96a_randmask_3ch_paired.yaml
+
+_base_: deep_interp_rx96a_randmask.yaml
+
+data:
+  source: deep_interp_3ch
+  iq_layout: paired
+
+net:
+  n_angles: 3
+
+loss:
+  # Beamformer folds angles into batch (3× beamformer calls per step, 3× cost).
+  # Keep it light to avoid dominating the cheaper IQ-NMSE term.
+  w_beam: 0.1
+  # Coherence term similarly folds angles; keep modest.
+  w_coherence: 0.25
+
+optim:
+  # 3-angle triples ≈ 22 141 vs ~67 k single frames → longer schedule to see similar data.
+  max_steps: 50000
+  # Effective batch = batch_size * accum_steps.  With 6 channels the peak GPU memory is
+  # roughly 3× the single-angle run; halve accum_steps if you hit OOM and double batch_size
+  # is not an option.
+  accum_steps: 4   # effective batch 32 (batch_size=8 from base)
+
+runtime:
+  out_dir: runs/deep_interp_rx96a_randmask_3ch_paired
+  wandb: true

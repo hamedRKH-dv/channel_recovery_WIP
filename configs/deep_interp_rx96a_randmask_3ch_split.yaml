@@ -1,0 +1,22 @@
+# Three-angle fusion — IQ-split layout variant.
+#
+# IQ layout: "split"  →  [I₀, I₁, I₂, Q₀, Q₁, Q₂]
+#   All in-phase channels grouped first, then all quadrature channels.  This layout puts
+#   the three I-channels (and the three Q-channels) adjacent to each other, so a kernel-3
+#   convolution in the stem can directly compare the SAME quadrature component across the
+#   three angles.  That is the signal a cross-angle coherence detector would use: if two
+#   adjacent I-channels are highly correlated the physical channel is genuinely silent, not
+#   just shadowed by a missing receiver.
+#
+# For all other details, trade-offs, and tuning notes see:
+#   configs/deep_interp_rx96a_randmask_3ch_paired.yaml
+#
+#   python scripts/train.py --config configs/deep_interp_rx96a_randmask_3ch_split.yaml
+
+_base_: deep_interp_rx96a_randmask_3ch_paired.yaml
+
+data:
+  iq_layout: split
+
+runtime:
+  out_dir: runs/deep_interp_rx96a_randmask_3ch_split
