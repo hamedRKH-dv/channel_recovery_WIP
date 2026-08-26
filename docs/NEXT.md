@@ -225,23 +225,84 @@ It sweeps a hyperparameter of a proxy now measured to be anti-correlated with th
 deliverable (§0b). No value of `hide_k` changes that, and better proxy scores would if
 anything predict *worse* images. Saved ~3 GPU-hours.
 
-### B. Band-limit (anti-grating) prior, D6 — CANCELLED (Aug 17 2026)
-The loss penalises spatial-frequency energy above the 0.3 mm-grid Nyquist. But prod
-linear densify is *already* the minimum-norm solution with zero super-Nyquist energy,
-and prod is the current best image. So this term pushes the model toward prod faster —
-it cannot pass it. D3 already converged there without it (`ssim_net_vs_prod = 0.955`).
+### B. Band-limit (anti-grating) prior, D6 — held (first-wave cancelled Aug 17 2026)
+The loss penalises alias-band k-space energy on the predicted 256 aperture — spatial
+frequencies between the 128-channel Nyquist and the 256-channel Nyquist. This is not
+`kspace_loss` (L1 vs a target spectrum); it is a GT-free energy prior. A 2026 SPIE
+paper on beamforming-loss-guided sparse RF interpolation
+(https://doi.org/10.1117/12.3085841) independently validates physics-domain losses for
+exactly this problem; D6 is the channel-domain dual of `w_beam`.
+
+First-wave cancellation still holds: prod linear densify is *already* the minimum-norm
+solution with zero super-Nyquist energy, so a suppression prior pushes toward prod and
+cannot pass it. D3 already converged there without it (`ssim_net_vs_prod = 0.955`).
 Filling odd slots means *adding* correct out-of-band content, not suppressing it.
 
-### C. Residual-on-prod, D5 (highest ceiling, ~half a day of engineering)
-Prod linear densify starts at SSIM 0.888. Learning a correction on top is a much easier
-problem than synthesising the field from zeros — D5 starts at parity by construction.
-Literature framing: model-based / unrolled reconstruction (MoDL, ISTA-Net) — treat prod
-as the physics forward model and learn the residual correction.
+If it is ever run (after an envelope-anchored residual, see the 2026-08-19 spec):
+**do not score it on `grating_frac`.** That metric *is* the training objective.
+Guard circularity with hidden-even NMSE and SSIM-vs-DAS128; kill if grating falls
+while both independents are flat or worse.
 
-The catch: prod fill must be recomputed per hide pattern or the prod input leaks the
-hidden answer. The attic toolkit is CPU/numpy — too slow inside the training loop.
-Practical version: cache prod output for a small fixed set of canonical hide patterns
-(e.g. 4 masks), train only on those. Not five lines — call it half a day.
+### C. Residual-on-prod, D5 (highest ceiling)
+Prod linear densify starts at SSIM 0.892 (locked 32-frame val table). Learning a correction on top is a much
+easier problem than synthesising the field from zeros — D5 starts at parity with prod
+by construction (`prod_init`: fill odds, last conv zero, `dc_mode=replace`).
+Literature framing: model-based / unrolled reconstruction (MoDL, ISTA-Net) — treat
+prod as the physics forward model and learn the residual. The self-supervised variant
+is DURED-Net (Huang et al., TMI 2024, https://doi.org/10.1109/tmi.2023.3332614), which
+trains the denoiser jointly with the unrolled iterations rather than plugging a frozen
+Noise2Noise prior into RED.
+
+d3pp1 already shipped this architecture and diverged (`iq_missing ~ 1e17`) because it
+had no data term on the odds. The 2026-08-19 envelope spec supplies that term; D5 is
+then E2 + `prod_init`, not a from-scratch unroll. Catch that remains: the fill must
+come from currently visible channels or it leaks hidden evens. `linear_interp_fill` /
+`fill_prod_odds` already do this in-graph; the attic CPU toolkit does not need to
+enter the training loop. W-CBADL caveat: `_zero_output_head` today no-ops on
+`arch=wcbadl` (`self.head is None`; last conv is `body.head`), so parity-by-construction
+is false on the 3ch base until that is fixed.
+
+### D. Production-envelope weak supervision — IMPLEMENTED Aug 19 2026, queued
+Spec: `docs/superpowers/specs/2026-08-19-prod-envelope-weak-supervision-design.md`.
+Supplies the missing odd-slot data term without inheriting prod's phase, on the strength of
+one measurement (`scripts/probe_phase_predictability.py`, 64 labelled val frames, odd
+channels of the stored 128 hidden and refilled):
+
+| fill | nmse_complex | nmse_envelope | cos(dphi) vs truth |
+|---|---|---|---|
+| zero | 1.0000 | 1.0000 | — |
+| linear (= prod) | 1.7787 | **0.2691** | **−0.0404** |
+| prod env + random phase | 1.5410 | 0.2691 | −0.0004 |
+| nearest | 2.2592 | 0.2216 | −0.0407 |
+
+Prod's envelope is a 3.7x-informative teacher; its phase is at chance (`phase_rmse` 1.8171
+rad vs the uniform 1.8138), and its complex fill is worse than zero-filling *and* worse than
+its own envelope with the phase discarded. So `w_prod_env` anchors the **envelope only** on
+the never-measured slots and phase is left to `w_cycle`/`w_ei`. This is the untried cell:
+D1 had nothing on the odds, D2 had envelope without phase (coherence 0.013), D3 had phase
+without an anchor (converged to prod), d3pp1 had surrogates with no data term (1e17).
+
+Arms: `deep_interp_rx128_256_3ch_prodenv{,_hinge,_decay,_all}.yaml`, all warm-started from
+`runs/deep_interp_rx96a_3ch_wcbadl/best.pt`, selecting on `cycle` (never
+`nmse_hidden_evens`, per §8). `_all` is the combined arm and adds `prod_init` plus a labelled
+phase term, so it is not evidence for any single mechanism — read it against `prodenv`.
+
+Two reading traps, both confirmed on smoke runs. `cos_odds_vs_prod` is a **leak detector**:
+at chance (−0.003) is the intended state for the three clean arms, but `_all` starts at 0.764
+by construction because `prod_init` starts it AS prod, and there the number must fall.
+`coherence_net` is lag-1 correlation of the output alone, so smoothness inflates it — prod
+reads 0.804 against 0.2314 for the physical array, so rising toward 0.8 is over-smoothing
+toward the minimum-norm solution, **not** fidelity. Same caution applies to the `coherence`
+column of the §52 table: prod's 0.804 there is not a target to chase.
+
+Line 1 gets `w_phase` (amplitude-weighted 1−cos, blind to amplitude by construction) as a
+controlled pair, since rx64→128 is the same 2x interleaved operator *with* labels and is the
+only place a phase term can actually be validated: `deep_interp_rx64_3ch_wcbadl_from96.yaml`
+unmodified is the control, `..._from96_phase.yaml` the treatment.
+
+Note when reading val logs: `total` there is the criterion's total only, so the engine-side
+`cycle`/`ei`/`prod_env` terms appear as separate columns and are excluded from it (unchanged
+pre-existing behaviour; train-side `total` does include them).
 
 ---
 
