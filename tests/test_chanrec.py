@@ -30,6 +30,7 @@ from chanrec import (ArrayGeometry, ChannelPixelShuffle1D, ChannelRecoveryLoss, 
                      rotation_planes, spatial_bandwidth_report, ssim)
 from chanrec.beamformer import BeamformerConfig
 from chanrec.metrics import lesion_gcnr, point_target_fwhm
+from chanrec.signal import fold_angles
 
 GEOM = ArrayGeometry(num_time_samples=128)
 SIM = PlaneWaveScattererSimulator(GEOM)
@@ -368,6 +369,83 @@ def test_checkpoint_roundtrip_across_freeze_state():
     assert not dst.mask_layer.is_frozen
 
 
+def test_init_from_does_not_clobber_task_mask():
+    """96→64 body transfer must keep the destination's 64-channel pin.
+
+    frozen_mask / mask_weights are [1,128] on both tasks, so a shape-only --init-from
+    used to overwrite the 64 layout with the 96 keep pattern. The from96 run's
+    summary.json is 96/128 active because of that.
+    """
+    from chanrec.deep_interp import keep_idx_for_task, mask_from_keep_idx
+    from chanrec.engine import transfer_body_weights
+
+    src = ReceiverChannelRecoveryNet(
+        MaskConfig(total_channels=128, active_channels=96, trainable=False),
+        NetConfig(width=8, arch="wcbadl"))
+    dst = ReceiverChannelRecoveryNet(
+        MaskConfig(total_channels=128, active_channels=64, trainable=False),
+        NetConfig(width=8, arch="wcbadl"))
+    src.mask_layer.freeze(mask_from_keep_idx(keep_idx_for_task("rx96a_to_128", 128), 128))
+    dst.mask_layer.freeze(mask_from_keep_idx(keep_idx_for_task("rx64_to_128", 128), 128))
+    before = dst.mask_layer.frozen_mask.clone()
+    assert int(before.sum()) == 64
+    assert int(src.mask_layer.frozen_mask.sum()) == 96
+
+    skipped = transfer_body_weights(dst, src.state_dict())
+    assert any(k.startswith("mask_layer.") for k in skipped)
+    assert torch.equal(dst.mask_layer.frozen_mask, before)
+    assert int(dst.mask_layer.hard_mask().sum()) == 64
+
+
+def test_frozen_mask_pin_on_cuda_model():
+    """Re-pin after .to(cuda) must not leave frozen_mask on CPU (train.py --init-from path)."""
+    if not torch.cuda.is_available():
+        return
+    from chanrec.deep_interp import keep_idx_for_task, mask_from_keep_idx
+    from chanrec.engine import transfer_body_weights
+
+    cpu_layout = mask_from_keep_idx(keep_idx_for_task("rx64_to_128", 128), 128)
+    assert cpu_layout.device.type == "cpu"
+
+    # Exact train.py order: pin on CPU, move, body-transfer, re-pin CPU keep_idx.
+    dst = ReceiverChannelRecoveryNet(
+        MaskConfig(total_channels=128, active_channels=64, trainable=False),
+        NetConfig(width=8, arch="wcbadl", n_angles=1))
+    dst.mask_layer.freeze(cpu_layout)
+    dst.mask_layer.cfg.randomize = True
+    dst = dst.cuda()
+    assert dst.mask_layer.frozen_mask.device.type == "cuda"
+    assert "frozen_mask" in dict(dst.mask_layer.named_buffers())
+
+    src = ReceiverChannelRecoveryNet(
+        MaskConfig(total_channels=128, active_channels=96, trainable=False),
+        NetConfig(width=8, arch="wcbadl"))
+    src.mask_layer.freeze(mask_from_keep_idx(keep_idx_for_task("rx96a_to_128", 128), 128))
+    transfer_body_weights(dst, src.state_dict())
+    dst.mask_layer.freeze(cpu_layout)  # second pin, same as --init-from re-pin
+    assert dst.mask_layer.frozen_mask.device.type == "cuda"
+    assert int(dst.mask_layer.frozen_mask.sum()) == 64
+
+    x = torch.randn(2, 2, 8, 128, device="cuda")
+    dst.train()
+    pred, mask, sparse = dst(x)
+    assert pred.device.type == "cuda" and mask.device.type == "cuda"
+    dst.eval()
+    pred, mask, sparse = dst(x)
+    assert pred.device.type == "cuda" and mask.device.type == "cuda"
+    assert int(mask.reshape(-1).sum()) == 64
+
+    # 3-angle stack uses the same mask multiply.
+    dst3 = ReceiverChannelRecoveryNet(
+        MaskConfig(total_channels=128, active_channels=64, trainable=False),
+        NetConfig(width=8, arch="wcbadl", n_angles=3)).cuda()
+    dst3.mask_layer.freeze(cpu_layout)
+    x6 = torch.randn(2, 6, 8, 128, device="cuda")
+    pred, mask, _ = dst3(x6)
+    assert pred.shape[1] == 6 and pred.device.type == "cuda"
+    assert int(mask.reshape(-1).sum()) == 64
+
+
 def test_mask_phase_is_derived_from_step_not_edge_triggered():
     """
     Resuming into the middle of the layout phase must unfreeze the mask. An edge trigger on
@@ -657,13 +735,40 @@ def test_wcbadl_preserves_measured_and_config_loads():
     assert float(pred[..., ~keep].abs().max()) > 0
     # body alone maps 3 -> 2
     assert WCBADLBody(3, 16)(torch.randn(1, 3, 64, 128)).shape == (1, 2, 64, 128)
+    # 3-level on the real freeze size (T=204 is odd after 2 pads); 2-level names still match.
+    deep = WCBADLBody(7, 16, out_ch=6, levels=3)
+    assert deep(torch.randn(1, 7, 204, 128)).shape == (1, 6, 204, 128)
+    shallow = WCBADLBody(7, 16, out_ch=6, levels=2)
+    shared = [k for k in shallow.state_dict() if k in deep.state_dict()
+              and shallow.state_dict()[k].shape == deep.state_dict()[k].shape]
+    assert "enc0.body.0.weight" in shared and "bot.body.0.weight" not in shared
     cfg = Config.load(Path(__file__).resolve().parent.parent /
                       "configs" / "deep_interp_rx96a_randmask_wcbadl.yaml")
     cfg.validate()
     assert cfg.net.arch == "wcbadl" and cfg.data.mask_policy == "random"
 
 
-# ------------------------------------------------------------------ diffusion inpainting
+def test_nafnet_and_branched_preserve_measured_and_odd_sizes():
+    geom = ArrayGeometry(num_time_samples=64)
+    mcfg = MaskConfig(active_channels=96)
+    gt = SIM.batch(1, num_speckle=80)[:, :, :64]
+    for arch in ("nafnet", "branched"):
+        net = ReceiverChannelRecoveryNet(mcfg, NetConfig(width=16, arch=arch), geom)
+        pred, mask, _ = net(gt)
+        keep = mask.view(-1) > 0
+        assert torch.allclose(pred[..., keep], gt[..., keep], atol=1e-6), arch
+        assert pred.shape == gt.shape, arch
+        assert float(pred[..., ~keep].abs().max()) > 0, arch
+    # T=204 freeze geometry, 3-angle fuse.
+    net3 = ReceiverChannelRecoveryNet(
+        MaskConfig(total_channels=128, active_channels=96),
+        NetConfig(width=8, arch="branched", n_angles=3))
+    x = torch.randn(1, 6, 204, 128)
+    y, m, _ = net3(x)
+    assert y.shape == x.shape
+    keep = m.view(-1) > 0
+    assert torch.allclose(y[..., keep], x[..., keep], atol=1e-6)
+
 
 def test_diffusion_sample_preserves_measured_and_shape():
     from chanrec.diffusion import (NoiseSchedule, build_diffusion_model, diffusion_loss,
@@ -728,12 +833,241 @@ def test_new_experiment_configs_load():
         ("deep_interp_rx64_randmask_wcbadl_from96.yaml", lambda c: c.net.arch == "wcbadl"
          and abs(c.optim.net_lr - 1.0e-4) < 1e-12
          and c.runtime.out_dir.endswith("rx64_randmask_wcbadl_from96")),
+        # Production-envelope weak supervision. The odd slots are anchored on prod's
+        # ENVELOPE only; phase stays with cycle/EI because prod's phase is below chance.
+        ("deep_interp_rx128_256_3ch_prodenv.yaml", lambda c: c.loss.w_prod_env == 1.0
+         and c.loss.prod_tau == 0.0 and c.loss.prod_decay_steps == 0
+         and c.loss.w_cycle == 0.25 and c.loss.w_ei == 0.5
+         and c.loss.w_hidden == 1.0 and c.loss.w_phase == 0.0
+         and c.runtime.best_metric == "cycle" and c.net.n_angles == 3),
+        ("deep_interp_rx128_256_3ch_prodenv_hinge.yaml", lambda c: c.loss.prod_tau == 0.05
+         and c.loss.w_prod_env == 1.0 and c.loss.prod_decay_steps == 0),
+        ("deep_interp_rx128_256_3ch_prodenv_decay.yaml",
+         lambda c: c.loss.prod_decay_steps == 15000 and c.loss.prod_tau == 0.0),
+        ("deep_interp_rx128_256_3ch_prodenv_all.yaml", lambda c: c.net.prod_init is True
+         and c.loss.prod_tau == 0.05 and c.loss.w_phase == 0.25
+         and c.loss.w_cycle == 0.25 and c.loss.w_ei == 0.5
+         # gt's odd slots are zeros on the 256 grid, so every term that reads the full
+         # aperture must stay off or it trains against a corrupted target.
+         and c.loss.w_beam == 0.0 and c.loss.w_coherence == 0.0
+         and c.loss.w_kspace == 0.0 and c.loss.w_iq == 0.0),
+        ("deep_interp_rx64_3ch_wcbadl_from96_phase.yaml", lambda c: c.loss.w_phase == 0.5
+         and c.optim.max_steps == 30000 and c.net.n_angles == 3),
+        # The A2 config is E4p's control: adding w_phase to it would destroy the comparison.
+        ("deep_interp_rx64_3ch_wcbadl_from96.yaml", lambda c: c.loss.w_phase == 0.0
+         and c.net.n_angles == 3 and c.optim.max_steps == 30000),
+        ("deep_interp_rx96a_best.yaml", lambda c: c.net.arch == "wcbadl"
+         and c.net.n_angles == 1 and c.mask.active_channels == 96
+         and c.data.mask_policy == "random" and c.loss.w_phase == 0.0
+         and c.runtime.out_dir.endswith("rx96a_best")),
+        ("deep_interp_rx64_best.yaml", lambda c: c.net.arch == "wcbadl"
+         and c.net.n_angles == 1 and c.mask.active_channels == 64
+         and c.data.task == "rx64_to_128" and c.data.mask_policy == "random"
+         and c.loss.w_phase == 0.0 and abs(c.optim.net_lr - 1.0e-4) < 1e-12
+         and c.runtime.out_dir.endswith("rx64_best")),
+        # Freeze-then-joint in one run: the unfreeze must land inside the schedule, and the
+        # finals must not be double-counted (iq_missing already covers them).
+        ("deep_interp_rx64_cascade96.yaml", lambda c: c.loss.w_cascade == 0.0
+         and c.loss.cascade_unfreeze_step == 18000
+         and c.optim.max_steps == 50000 and c.optim.warmup_steps == 1000
+         and c.data.mask_policy == "fixed" and c.data.task == "rx64_to_128"
+         and c.mask.active_channels == 64 and c.net.arch == "wcbadl"),
+        ("deep_interp_rx64_best_phase.yaml", lambda c: c.loss.w_phase == 0.5
+         and c.mask.active_channels == 64 and c.net.n_angles == 1),
+        ("deep_interp_rx64_best_residual.yaml", lambda c: c.net.prod_init is True
+         and c.mask.active_channels == 64 and c.net.arch == "wcbadl"
+         and c.loss.w_prod_env == 0.0
+         and c.runtime.out_dir.endswith("rx64_best_residual")),
+        ("deep_interp_rx96a_best_beam.yaml", lambda c: c.loss.w_beam == 1.0
+         and c.net.arch == "wcbadl" and c.net.n_angles == 1
+         and abs(c.optim.net_lr - 1.0e-4) < 1e-12
+         and c.optim.max_steps == 20000),
+        ("deep_interp_rx96a_nafnet.yaml", lambda c: c.net.arch == "nafnet"
+         and c.optim.max_steps == 20000 and c.net.n_angles == 1
+         and abs(c.optim.net_lr - 1.0e-4) < 1e-12
+         and c.data.source == "deep_interp" and c.loss.w_beam == 0.25),
+        ("deep_interp_rx96a_branched.yaml", lambda c: c.net.arch == "branched"
+         and c.net.n_angles == 1 and abs(c.optim.net_lr - 1.0e-4) < 1e-12),
+        ("deep_interp_rx96a_3ch_branched.yaml", lambda c: c.net.arch == "branched"
+         and c.net.n_angles == 3 and c.data.source == "deep_interp_3ch"
+         and c.data.task == "rx96a_to_128" and c.optim.accum_steps == 4),
+        # w_teacher_iq must stay 0 on the recovery tasks: it would pull phase toward the
+        # teacher, which is the weaker of the two phases, and confound the envelope result.
+        ("deep_interp_rx96a_3ch_wcbadl_distill.yaml", lambda c: c.net.arch == "wcbadl"
+         and c.net.n_angles == 3 and c.loss.w_env == 0.5
+         and c.loss.w_teacher_env == 0.25 and c.loss.w_teacher_iq == 0.0
+         and c.loss.w_iq == 1.0
+         and c.loss.teacher_ckpt.endswith("branched_96")),
+        # The unbiased control for the distill runs: envelope vs GT, no teacher.
+        ("deep_interp_rx96a_3ch_wcbadl_env.yaml", lambda c: c.loss.w_env == 0.5
+         and c.loss.teacher_ckpt == "" and c.net.n_angles == 3
+         and c.loss.w_iq == 1.0),
+        ("deep_interp_rx64_3ch_wcbadl_distill.yaml", lambda c: c.net.arch == "wcbadl"
+         and c.net.n_angles == 3 and c.mask.active_channels == 64
+         and c.loss.w_env == 0.5 and c.loss.w_teacher_env == 0.25
+         and c.loss.w_teacher_iq == 0.0
+         and c.loss.teacher_ckpt.endswith("branched_64")),
+        ("deep_interp_rx128_256_3ch_wcbadl_distill.yaml", lambda c:
+         c.data.task == "rx128_to_256" and c.net.n_angles == 3
+         and c.loss.teacher_ckpt.endswith("v17a")
+         and c.loss.w_teacher_env == 0.5 and c.loss.w_teacher_iq == 0.0
+         and c.loss.w_prod_env == 0.0 and c.loss.w_hidden == 1.0
+         and c.loss.w_env == 0.0 and c.loss.w_iq == 0.0),
+        ("deep_interp_rx96a_3ch_wcbadl_distill_full.yaml", lambda c:
+         c.net.n_angles == 3 and c.loss.w_teacher_env == 0.5
+         and c.loss.w_teacher_iq == 0.5 and c.loss.w_iq == 1.0
+         and c.loss.teacher_ckpt.endswith("branched_96")
+         and c.loss.w_teacher_env + c.loss.w_teacher_iq <= c.loss.w_iq * c.loss.missing_weight),
+        ("deep_interp_rx64_3ch_wcbadl_distill_full.yaml", lambda c:
+         c.mask.active_channels == 64 and c.net.n_angles == 3
+         and c.loss.w_teacher_env == 0.5 and c.loss.w_teacher_iq == 0.5
+         and c.loss.w_iq == 1.0
+         and c.loss.teacher_ckpt.endswith("branched_64")
+         and c.loss.w_teacher_env + c.loss.w_teacher_iq <= c.loss.w_iq * c.loss.missing_weight),
+        ("deep_interp_rx128_256_3ch_wcbadl_distill_full.yaml", lambda c:
+         c.data.task == "rx128_to_256" and c.loss.w_prod_env == 0.0
+         and c.loss.w_teacher_env == 0.5 and c.loss.w_teacher_iq == 0.5
+         and c.loss.w_iq == 0.0 and c.loss.w_hidden == 1.0
+         and c.loss.teacher_ckpt.endswith("v17a")),
+        ("deep_interp_rx96a_3ch_distill_haar3.yaml", lambda c:
+         c.net.wavelet_levels == 3 and c.net.n_angles == 3
+         and c.loss.w_teacher_env == 0.5 and c.loss.w_teacher_iq == 0.5
+         and c.runtime.best_metric == "iq_missing"
+         and c.runtime.out_dir.endswith("distill_haar3")),
+        ("deep_interp_rx128_256_3ch_wcbadl_distill_w24.yaml", lambda c:
+         c.data.task == "rx128_to_256" and c.net.arch == "wcbadl"
+         and c.net.width == 24 and c.net.n_angles == 3
+         and c.loss.w_teacher_env == 0.5 and c.loss.w_teacher_iq == 0.0
+         and c.loss.teacher_ckpt.endswith("v17a") and c.loss.w_prod_env == 0.0
+         and c.optim.max_steps == 20000
+         and c.runtime.out_dir.endswith("distill_w24")),
     ]:
         path = root / name
         assert path.exists(), name
         cfg = Config.load(path)
         cfg.validate()
         assert checks(cfg), name
+
+
+def test_phase_align_loss_is_blind_to_amplitude_and_sees_phase():
+    """The term exists to catch what an envelope/L2 term cannot: right amplitude, wrong phase."""
+    from chanrec.losses import phase_align_loss
+
+    torch.manual_seed(0)
+    t = torch.randn(2, 2, 16, 8)
+    # Pure positive rescaling is a phase-preserving change -> no penalty.
+    assert float(phase_align_loss(t * 7.0, t)) < 1e-4
+    assert float(phase_align_loss(t * 0.01, t)) < 1e-4
+
+    z = torch.complex(t[:, 0], t[:, 1])
+    for radians, expect in ((math.pi / 2, 1.0), (math.pi, 2.0), (math.pi / 3, 0.5)):
+        r = z * torch.exp(torch.tensor(1j * radians))
+        rot = torch.stack([r.real, r.imag], dim=1)
+        assert abs(float(phase_align_loss(rot, t)) - expect) < 1e-3, radians
+
+    # Uniform random phase scores ~1.0, the same as a 90-degree rotation: chance.
+    g = torch.Generator().manual_seed(1)
+    phi = torch.rand(2, 16, 8, generator=g) * 2 * math.pi
+    env = z.abs()
+    rand = torch.stack([env * phi.cos(), env * phi.sin()], dim=1)
+    assert abs(float(phase_align_loss(rand, t)) - 1.0) < 0.2
+
+
+def test_phase_align_loss_ignores_zero_target_and_folds_angles():
+    """On the 256 grid gt's odd slots are literal zeros; weighting by the TARGET envelope must
+    make them contribute nothing, so the term self-scopes to channels that have labels."""
+    from chanrec.deep_interp import keep_idx_for_task, mask_from_keep_idx, scatter_to_even_grid
+    from chanrec.losses import phase_align_loss
+
+    torch.manual_seed(0)
+    gt = scatter_to_even_grid(torch.randn(1, 2, 16, 128), 256)
+    even = mask_from_keep_idx(keep_idx_for_task("rx128_to_256", 256), 256).reshape(-1)
+
+    pred = gt.clone()
+    base = float(phase_align_loss(pred, gt, (1.0 - even).view(1, 1, -1)))
+    # Garbage in every odd slot must not move the loss: those targets are zero.
+    pred[..., 1::2] = torch.randn_like(pred[..., 1::2]) * 100.0
+    assert abs(float(phase_align_loss(pred, gt, (1.0 - even).view(1, 1, -1))) - base) < 1e-5
+    assert math.isfinite(base)
+
+    # 3-angle stacks must be folded, not silently scored on the zero-angle alone.
+    six = torch.randn(1, 6, 16, 32)
+    folded = phase_align_loss(fold_angles(six * 3.0), fold_angles(six))
+    assert float(folded) < 1e-4
+
+
+def test_prod_env_term_is_envelope_only_and_scoped_to_odds():
+    """The test that would have caught the superseded complex-L2 design: this term must be
+    invariant to the odd slots' phase and sensitive only to their magnitude."""
+    from chanrec.beamformer import DifferentiableDASBeamformer
+    from chanrec.deep_interp import keep_idx_for_task, mask_from_keep_idx, scatter_to_even_grid
+    from chanrec.engine import Trainer
+    from chanrec.losses import ChannelRecoveryLoss
+
+    cfg = Config.load(Path(__file__).resolve().parent.parent / "configs"
+                      / "deep_interp_rx128_256_3ch_prodenv.yaml")
+    mask_cfg = MaskConfig(total_channels=256, active_channels=128, trainable=False, hide_k=32)
+    net = ReceiverChannelRecoveryNet(mask_cfg, NetConfig(width=8))
+    even = mask_from_keep_idx(keep_idx_for_task("rx128_to_256", 256), 256)
+    net.mask_layer.freeze(even)
+
+    # Helpers only, so no loaders or optimiser are needed. Trainer.core falls through to
+    # self.model when there is no torch.compile wrapper, so assigning model is enough.
+    t = Trainer.__new__(Trainer)
+    t.cfg, t.step, t.model = cfg, 0, net
+    t.criterion = ChannelRecoveryLoss(
+        cfg.loss, DifferentiableDASBeamformer(cfg.geometry, cfg.beamformer))
+
+    torch.manual_seed(0)
+    gt = scatter_to_even_grid(torch.randn(1, 2, 16, 128), 256)
+    applied = even.reshape(-1).clone()
+    applied[2] = 0.0                                       # one hidden even
+    pred = t._prod_teacher(gt, applied).clone()
+    assert float(t._prod_env_term(pred, gt, applied)) < 1e-6
+
+    # Rotating the odd slots' phase leaves the envelope untouched -> no change. This is the
+    # assertion the superseded complex-L2 design would have failed.
+    z = torch.complex(pred[:, 0], pred[:, 1])
+    z[..., 1::2] = z[..., 1::2] * torch.exp(torch.tensor(1.1j))
+    rotated = torch.stack([z.real, z.imag], dim=1)
+    assert float(t._prod_env_term(rotated, gt, applied)) < 1e-6
+
+    # Scaling them does change it -- it is a magnitude anchor.
+    scaled = pred.clone()
+    scaled[..., 1::2] = scaled[..., 1::2] * 3.0
+    assert float(t._prod_env_term(scaled, gt, applied)) > 0.5
+
+    # Scope is 1 - frozen_mask: perturbing the HIDDEN EVEN must not register, because
+    # w_hidden owns that channel with real GT and prod scores 0.894 there.
+    poked = pred.clone()
+    poked[..., 2] += 25.0
+    assert float(t._prod_env_term(poked, gt, applied)) < 1e-6
+
+    # The teacher must not leak the hidden even it is supposed to be blind to.
+    assert not torch.allclose(t._prod_teacher(gt, applied)[..., 2], gt[..., 2])
+
+    # Hinge subtracts tau and floors at zero.
+    raw = float(t._prod_env_term(scaled, gt, applied))
+    cfg.loss.prod_tau = raw / 2.0
+    assert abs(float(t._prod_env_term(scaled, gt, applied)) - raw / 2.0) < 1e-5
+    cfg.loss.prod_tau = raw * 2.0
+    assert float(t._prod_env_term(scaled, gt, applied)) == 0.0
+
+    # Decay retires the weight linearly and stays at zero past the horizon.
+    cfg.loss.prod_tau = 0.0
+    cfg.loss.prod_decay_steps = 100
+    assert abs(t._prod_env_weight() - 1.0) < 1e-9
+    t.step = 50
+    assert abs(t._prod_env_weight() - 0.5) < 1e-9
+    for t.step in (100, 500):
+        assert t._prod_env_weight() == 0.0
+
+    # Diagnostics must be finite and must report near-zero phase agreement when the
+    # prediction's odd phase is unrelated to the teacher's.
+    diag = t._prod_diagnostics(rotated, gt, applied)
+    assert set(diag) == {"cos_odds_vs_prod", "phase_rmse_odds_vs_prod_rad",
+                         "phase_valid_frac_odds", "coherence_net"}
+    assert all(math.isfinite(v) for v in diag.values())
 
 
 def test_layout_export_is_readable():
@@ -832,7 +1166,7 @@ def test_wandb_init_error_falls_back_to_csv():
     from chanrec.utils import RunLogger
 
     def boom(**_k):
-        raise RuntimeError("Unable to read /home/hamedr/.netrc: Is a directory")
+        raise RuntimeError("Unable to read ~/.netrc: Is a directory")
 
     real_init = wandb.init
     old = os.environ.get("WANDB_API_KEY")
@@ -950,6 +1284,25 @@ def test_d3pp1_prod_init_gate_and_odd_shift_ei():
     assert not torch.allclose(pred2[..., 1:-1], shifted[..., 1:-1], atol=1e-3)
 
 
+def test_prod_init_wcbadl_random_64_starts_at_fill():
+    """W-CBADL last conv is body.head; random 64 is not even/odd — both must work."""
+    from chanrec.baselines import linear_interp_fill
+
+    mask = torch.zeros(128)
+    mask[:64] = 1.0   # 32 even + 32 odd; not the densify even-keep pattern
+    net = ReceiverChannelRecoveryNet(
+        MaskConfig(total_channels=128, active_channels=64, trainable=False, hide_k=0),
+        NetConfig(width=8, arch="wcbadl", prod_init=True))
+    net.eval()
+    sparse = torch.randn(1, 2, 16, 128) * mask.view(1, 1, 1, -1)
+    filled = linear_interp_fill(sparse, mask)
+    with torch.no_grad():
+        out = net.reconstruct(sparse, mask)
+    assert torch.allclose(out * mask.view(1, 1, 1, -1), sparse, atol=1e-5)
+    holes = (1.0 - mask).view(1, 1, 1, -1)
+    assert torch.allclose(out * holes, filled * holes, atol=1e-4)
+
+
 def test_prod_densify_element_ids_interpolates_excluded_channels():
     """A reduced keep set must interpolate the dropped evens, not copy them.
 
@@ -1042,6 +1395,376 @@ def test_prod_fill_128_zero_delays_matches_linear_interp():
 
     assert torch.allclose(prod, lerp, atol=1e-4), \
         f"prod_fill_128 and linear_interp_fill diverged (max diff {(prod - lerp).abs().max():.2e})"
+
+
+def test_prod_fill_angles_keeps_six_channel_stack():
+    """evaluate.py 3-angle path must not drop Neg/Pos when scoring prod_interp."""
+    from chanrec.baselines import _prod_fill_angles
+
+    torch.manual_seed(7)
+    mask = torch.zeros(1, 128)
+    mask[0, ::2] = 1.0
+    gt = torch.randn(1, 6, 16, 128)
+    sparse = gt * mask.view(1, 1, 1, -1)
+    filled = _prod_fill_angles(sparse, mask)
+    assert filled.shape == sparse.shape
+    keep = mask.view(-1) > 0
+    assert torch.allclose(filled[..., keep], sparse[..., keep], atol=1e-5)
+
+
+# ------------------------------------------------------------------ multi-angle fusion
+
+def test_fold_angles_keeps_iq_pairs_together():
+    """The [B,2A,T,N] -> [B*A,2,T,N] fold must not mix one angle's I with another's Q."""
+    from chanrec.signal import fold_angles
+
+    a0, a1, a2 = (torch.randn(2, 2, 8, 16) for _ in range(3))
+    folded = fold_angles(torch.cat([a0, a1, a2], dim=1))
+    assert folded.shape == (6, 2, 8, 16)
+    for row, angle in enumerate((a0, a1, a2)):
+        assert torch.equal(folded[row], angle[0])
+        assert torch.equal(folded[row + 3], angle[1])
+    # Two-channel input is untouched.
+    assert torch.equal(fold_angles(a0), a0)
+
+
+def test_evaluate_scores_every_angle():
+    """iq_to_complex reads channels 0-1 only, so an unfolded 6-channel tensor would score
+    the first angle and silently ignore the other two."""
+    gt = torch.randn(2, 6, 8, 16)
+    mask = torch.zeros(1, 16)
+    mask[0, ::2] = 1.0
+    for corrupt in (slice(0, 2), slice(2, 4), slice(4, 6)):
+        bad = gt.clone()
+        bad[:, corrupt] = 0.0
+        nmse = evaluate(bad, gt, mask)["rf_nmse_missing"]
+        assert nmse > 0.1, f"corrupting channels {corrupt} left rf_nmse_missing at {nmse}"
+    assert evaluate(gt, gt, mask)["rf_nmse_missing"] < 1e-6
+
+
+def test_multi_angle_net_shapes_and_data_consistency():
+    for arch in ("dilated", "wcbadl", "nafnet", "branched"):
+        net = ReceiverChannelRecoveryNet(
+            MaskConfig(total_channels=32, active_channels=24, mode="block"),
+            NetConfig(width=8, arch=arch, n_angles=3, dc_mode="replace"))
+        gt = torch.randn(2, 6, 16, 32)
+        pred, mask, sparse = net(gt)
+        assert pred.shape == gt.shape, f"{arch}: {pred.shape} != {gt.shape}"
+        keep = mask.view(-1) > 0.5
+        # dc_mode=replace must copy measured channels through for *all three* angles.
+        assert torch.allclose(pred[..., keep], gt[..., keep], atol=1e-5), arch
+
+
+def test_multi_angle_loss_runs_and_backprops():
+    net = ReceiverChannelRecoveryNet(
+        MaskConfig(total_channels=32, active_channels=24, mode="block"),
+        NetConfig(width=8, arch="wcbadl", n_angles=3))
+    gt = torch.randn(2, 6, 16, 32)
+    pred, mask, _ = net(gt)
+    cfg = LossConfig(w_iq=1.0, w_beam=0.0, w_coherence=0.5, w_kspace=0.25)
+    loss, terms = ChannelRecoveryLoss(cfg)(pred, gt, mask)
+    loss.backward()
+    assert math.isfinite(float(loss)) and float(loss) > 0
+    assert {"iq_missing", "coherence", "kspace"} <= set(terms)
+    assert any(p.grad is not None and p.grad.abs().sum() > 0 for p in net.parameters())
+
+
+def test_single_angle_config_is_unchanged_by_multi_angle_support():
+    """n_angles=1 must reproduce the original 2-channel contract exactly."""
+    for arch in ("dilated", "wcbadl", "nafnet", "branched"):
+        net = ReceiverChannelRecoveryNet(
+            MaskConfig(total_channels=32, active_channels=24, mode="block"),
+            NetConfig(width=8, arch=arch))
+        pred, _, _ = net(torch.randn(2, 2, 16, 32))
+        assert pred.shape == (2, 2, 16, 32), arch
+
+
+def test_multi_angle_body_transfers_from_single_angle_checkpoint():
+    """--init-from shape-matching must carry the wcbadl body across the n_angles change;
+    only enc0's first conv and the head may differ."""
+    mask_cfg = MaskConfig(total_channels=32, active_channels=24, mode="block")
+    src = ReceiverChannelRecoveryNet(mask_cfg, NetConfig(width=8, arch="wcbadl"))
+    dst = ReceiverChannelRecoveryNet(mask_cfg, NetConfig(width=8, arch="wcbadl", n_angles=3))
+    own, inc = dst.state_dict(), src.state_dict()
+    skipped = sorted(k for k, v in inc.items()
+                     if k not in own or own[k].shape != v.shape)
+    assert skipped == ["body.enc0.body.0.weight", "body.enc0.skip.weight",
+                       "body.head.bias", "body.head.weight"], skipped
+    matched = {k: v for k, v in inc.items() if k in own and own[k].shape == v.shape}
+    transferred = sum(v.numel() for v in matched.values())
+    assert transferred / sum(v.numel() for v in own.values()) > 0.95
+
+
+def test_cascade_config_guards():
+    """A random 64 layout can include n%4==3, which is stage 2's hole -- then the graph is not
+    a 64→96. An unfreeze past max_steps silently means "never", which is a typo, not a plan."""
+    root = Path(__file__).resolve().parent.parent / "configs"
+
+    def _raises(mutate, needle):
+        cfg = Config.load(root / "deep_interp_rx64_cascade96.yaml")
+        mutate(cfg)
+        try:
+            cfg.validate()
+        except ValueError as exc:
+            assert needle in str(exc), (needle, str(exc))
+        else:
+            raise AssertionError(f"expected ValueError containing {needle!r}")
+
+    def _set_policy(c):
+        c.data.mask_policy = "random"
+
+    def _late_unfreeze(c):
+        c.loss.cascade_unfreeze_step = c.optim.max_steps
+
+    def _orphan_knob(c):
+        c.loss.cascade_ckpt = ""
+
+    _raises(_set_policy, "mask_policy=fixed")
+    _raises(_late_unfreeze, "cascade_unfreeze_step")
+    _raises(_orphan_knob, "need loss.cascade_ckpt")
+
+
+def test_cascade_stage2_lr_is_zero_until_unfreeze_then_ramps():
+    """The whole point of the schedule: no stage-2 step before the unfreeze, and no full-LR
+    step immediately after it."""
+    from chanrec.engine import build_scheduler
+
+    cfg = Config.load(Path(__file__).resolve().parent.parent / "configs"
+                      / "deep_interp_rx64_cascade96.yaml")
+    cfg.validate()
+    k, warm = cfg.loss.cascade_unfreeze_step, cfg.optim.warmup_steps
+    p = torch.nn.Parameter(torch.zeros(1))
+    opt = torch.optim.AdamW([
+        {"params": [p], "lr": cfg.optim.net_lr, "name": "net"},
+        {"params": [torch.nn.Parameter(torch.zeros(1))], "lr": 0.0, "name": "mask"},
+        {"params": [torch.nn.Parameter(torch.zeros(1))], "lr": cfg.optim.net_lr,
+         "name": "stage2"},
+    ])
+    sched = build_scheduler(opt, cfg)
+    seen = {}
+    for step in range(k + warm + 2):
+        seen[step] = opt.param_groups[2]["lr"]
+        sched.step()
+
+    peak = opt.param_groups[2]["initial_lr"]
+    assert seen[0] == 0.0 and seen[k - 1] == 0.0            # frozen phase: never steps
+    assert 0.0 < seen[k] < seen[k + warm]                   # re-ramps, does not jump in
+    assert seen[k] < 0.01 * peak                            # first joint step is tiny
+    assert seen[k + warm] > 0.5 * peak                      # ramp completed
+    assert seen[k + warm] < peak                            # still under the cosine envelope
+    assert seen[k + warm // 2] < seen[k + warm]             # monotone through the ramp
+
+
+def test_cascade_compose_is_64_to_96_then_96_to_128():
+    """Compose passes the 64 measured and the 32 mids through untouched and invents only the
+    32 finals; gradient reaches the mids but never the finals. Stage 2 trains only after the
+    unfreeze step."""
+    import tempfile
+
+    from chanrec.data import DataConfig
+    from chanrec.deep_interp import keep_idx_for_task, mask_from_keep_idx
+    from chanrec.engine import Trainer
+
+    grid, geom = 32, ArrayGeometry(num_channels=32, num_time_samples=16)
+    s2cfg = Config(geometry=geom,
+                   mask=MaskConfig(total_channels=grid, active_channels=24, mode="block"),
+                   net=NetConfig(width=8, arch="wcbadl"),
+                   data=DataConfig(task="rx96a_to_128"))
+    stage2 = ReceiverChannelRecoveryNet(s2cfg.mask, s2cfg.net)
+
+    def _trainer(path, unfreeze):
+        cfg = Config(geometry=geom,
+                     mask=MaskConfig(total_channels=grid, active_channels=16, mode="block"),
+                     net=NetConfig(width=8, arch="wcbadl"),
+                     data=DataConfig(task="rx64_to_128", mask_policy="fixed"),
+                     loss=LossConfig(cascade_ckpt=str(path), cascade_unfreeze_step=unfreeze))
+        t = Trainer.__new__(Trainer)
+        t.cfg, t.device, t.step = cfg, torch.device("cpu"), 0
+        t.stage2, t.stage2_mask = t._build_stage2()
+        t.stage2_params = [p for n, p in t.stage2.named_parameters()
+                           if not n.startswith("mask_layer.")]
+        return t
+
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "stage2.pt"
+        torch.save({"model": stage2.state_dict(), "config": s2cfg.to_dict()}, path)
+        t = _trainer(path, unfreeze=100)
+
+        assert int(t.stage2_mask.sum()) == 24
+        assert not any(p.requires_grad for p in t.stage2.parameters())
+
+        m64 = mask_from_keep_idx(keep_idx_for_task("rx64_to_128", grid), grid)
+        keep64 = m64.reshape(-1) > 0.5
+        keep96 = t.stage2_mask.reshape(-1) > 0.5
+        assert bool((keep64 <= keep96).all())
+
+        torch.manual_seed(0)
+        gt = torch.randn(1, 2, 16, grid)
+        pred = torch.randn(1, 2, 16, grid, requires_grad=True)
+        out = t._cascade_compose(pred)
+        assert out.shape == gt.shape
+        mid = keep96 & ~keep64
+        assert torch.allclose(out[..., keep64], pred[..., keep64], atol=1e-5)
+        assert torch.allclose(out[..., mid], pred[..., mid], atol=1e-5)
+        assert not torch.allclose(out[..., ~keep96], pred[..., ~keep96])
+
+        # iq_missing must be the exact energy blend of the two diagnostics, or the split lies.
+        cas, mid_t = t._cascade_terms(out, gt, m64)
+        holes = (1.0 - m64).view(1, 1, 1, -1)
+        e_mid = float((gt.pow(2) * mid.view(1, 1, 1, -1)).sum())
+        e_fin = float((gt.pow(2) * (~keep96).view(1, 1, 1, -1)).sum())
+        blend = (float(mid_t) * e_mid + float(cas) * e_fin) / (e_mid + e_fin)
+        assert abs(blend - float(masked_nmse(out, gt, holes))) < 1e-5
+
+        cas.backward()
+        g = pred.grad.abs().sum(dim=(0, 1, 2))
+        assert bool((g[keep96] > 0).all())
+        assert float(g[~keep96].max()) == 0.0
+        assert all(p.grad is None for p in t.stage2_params)
+
+        # The unfreeze is derived from the step, so resuming into the joint phase works.
+        t.step = 100
+        t._sync_stage2_grads()
+        assert all(p.requires_grad for p in t.stage2_params)
+        pred_b = torch.randn(1, 2, 16, grid, requires_grad=True)
+        t._cascade_terms(t._cascade_compose(pred_b), gt, m64)[0].backward()
+        assert any(p.grad is not None and p.grad.abs().sum() > 0 for p in t.stage2_params)
+
+        # unfreeze=0 means frozen on purpose: no optimiser group, no flip, ever.
+        t0 = _trainer(path, unfreeze=0)
+        t0.step = 10_000
+        t0._sync_stage2_grads()
+        assert not any(p.requires_grad for p in t0.stage2_params)
+
+        t0.cfg.loss.cascade_ckpt = ""
+        assert t0._build_stage2() == (None, None)
+
+        # evaluate.py binds reconstruct; it must match the train-time compose.
+        from chanrec.engine import bind_cascade
+        net = ReceiverChannelRecoveryNet(
+            MaskConfig(total_channels=grid, active_channels=16, mode="block"),
+            NetConfig(width=8, arch="wcbadl"))
+        inner = net.reconstruct
+        bind_cascade(net, t.stage2, t.stage2_mask)
+        sparse = gt * m64.view(1, 1, 1, -1)
+        assert torch.allclose(net.reconstruct(sparse, m64),
+                              t._cascade_compose(inner(sparse, m64)), atol=1e-5)
+        from chanrec.baselines import compare_baselines
+        rows = compare_baselines(net, gt)
+        assert "learned_mask" in rows and "uniform_mask" not in rows
+
+
+def test_init_from_resets_ema_to_loaded_weights():
+    """Trainer() snapshots EMA from random init; --init-from used to leave that noise in
+    the shadow (0.999^500 ≈ 0.61 still there at first val)."""
+    import tempfile
+
+    from chanrec.engine import Trainer
+    from chanrec.utils import ModelEMA
+
+    mask_cfg = MaskConfig(total_channels=32, active_channels=16, mode="block")
+    src = ReceiverChannelRecoveryNet(mask_cfg, NetConfig(width=8, arch="wcbadl"))
+    dst = ReceiverChannelRecoveryNet(mask_cfg, NetConfig(width=8, arch="wcbadl"))
+    with torch.no_grad():
+        for p in src.parameters():
+            p.fill_(0.42)
+            break
+    t = Trainer.__new__(Trainer)
+    t.cfg = Config()
+    t.device = torch.device("cpu")
+    t.model = dst
+    t.ema = ModelEMA(dst, 0.999)
+    t.stage2 = t.stage2_ema = None
+    key = next(k for k in t.ema.shadow if not k.startswith("mask_layer."))
+    assert not torch.allclose(t.ema.shadow[key], src.state_dict()[key].float())
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "src.pt"
+        torch.save({"model": src.state_dict()}, path)
+        t.load_checkpoint(path, weights_only_model=True)
+    assert torch.allclose(t.ema.shadow[key], src.state_dict()[key].float())
+
+
+def test_cascade_real_ckpt_compose_if_present():
+    """One forward on the shipped newfreeze weights: measured 64 and mids survive compose."""
+    from chanrec.deep_interp import keep_idx_for_task, mask_from_keep_idx
+    from chanrec.engine import Trainer
+    from chanrec.model import build_model
+
+    root = Path(__file__).resolve().parent.parent
+    cfg = Config.load(root / "configs" / "deep_interp_rx64_cascade96.yaml")
+    cfg.validate()
+    if not Path(cfg.loss.cascade_ckpt).is_file():
+        return
+    cfg.runtime.device = "cpu"
+    model = build_model(cfg.mask, cfg.net, cfg.geometry)
+    keep = keep_idx_for_task(cfg.data.task, cfg.mask.total_channels)
+    model.mask_layer.cfg.trainable = False
+    model.mask_layer.freeze(mask_from_keep_idx(keep, cfg.mask.total_channels))
+    t = Trainer.__new__(Trainer)
+    t.cfg, t.device, t.step = cfg, torch.device("cpu"), 0
+    t.stage2, t.stage2_mask = t._build_stage2()
+    assert not any(p.requires_grad for p in t.stage2.parameters())
+
+    torch.manual_seed(0)
+    gt = torch.randn(1, 2, cfg.geometry.num_time_samples, cfg.mask.total_channels)
+    pred, mask, _ = model(gt)
+    out = t._cascade_compose(pred)
+    m64 = mask.reshape(-1) > 0.5
+    m96 = t.stage2_mask.reshape(-1) > 0.5
+    assert int(m64.sum()) == 64 and int(m96.sum()) == 96
+    assert bool((m64 <= m96).all())
+    assert torch.allclose(out[..., m64], gt[..., m64], atol=1e-4)
+    assert torch.allclose(out[..., m96 & ~m64], pred[..., m96 & ~m64], atol=1e-4)
+
+
+def test_cascade_frozen_weights_do_not_move_then_resume_unfreezes():
+    """The schedule is a lie if Adam updates stage 2 while requires_grad is False, or if
+    resume into the joint phase leaves it frozen."""
+    import tempfile
+
+    from chanrec.data import DataConfig
+    from chanrec.engine import Trainer, build_optimizer, build_scheduler
+
+    grid, geom = 32, ArrayGeometry(num_channels=32, num_time_samples=16)
+    s2cfg = Config(geometry=geom,
+                   mask=MaskConfig(total_channels=grid, active_channels=24, mode="block"),
+                   net=NetConfig(width=8, arch="wcbadl"),
+                   data=DataConfig(task="rx96a_to_128"))
+    stage2 = ReceiverChannelRecoveryNet(s2cfg.mask, s2cfg.net)
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "stage2.pt"
+        torch.save({"model": stage2.state_dict(), "config": s2cfg.to_dict()}, path)
+        cfg = Config(geometry=geom,
+                     mask=MaskConfig(total_channels=grid, active_channels=16, mode="block"),
+                     net=NetConfig(width=8, arch="wcbadl"),
+                     data=DataConfig(task="rx64_to_128", mask_policy="fixed"),
+                     loss=LossConfig(cascade_ckpt=str(path), cascade_unfreeze_step=2))
+        t = Trainer.__new__(Trainer)
+        t.cfg, t.device, t.step = cfg, torch.device("cpu"), 0
+        t.stage2, t.stage2_mask = t._build_stage2()
+        t.stage2_params = [p for n, p in t.stage2.named_parameters()
+                           if not n.startswith("mask_layer.")]
+        snap = [p.detach().clone() for p in t.stage2_params]
+        t._sync_stage2_grads()
+        opt = build_optimizer(ReceiverChannelRecoveryNet(
+            cfg.mask, cfg.net), cfg, extra_params=t.stage2_params)
+        # Frozen step: backward through compose, then Adam. Stage 2 must not move.
+        gt = torch.randn(1, 2, 16, grid)
+        pred = torch.randn(1, 2, 16, grid, requires_grad=True)
+        t._cascade_terms(t._cascade_compose(pred), gt,
+                         torch.ones(1, grid))[0].backward()
+        opt.step()
+        assert all(torch.equal(p, s) for p, s in zip(t.stage2_params, snap))
+
+        t.step = 2
+        t._sync_stage2_grads()
+        assert all(p.requires_grad for p in t.stage2_params)
+        opt.zero_grad()
+        pred2 = torch.randn(1, 2, 16, grid, requires_grad=True)
+        t._cascade_terms(t._cascade_compose(pred2), gt,
+                         torch.ones(1, grid))[0].backward()
+        opt.step()
+        assert any(not torch.equal(p, s) for p, s in zip(t.stage2_params, snap))
 
 
 # ------------------------------------------------------------------ standalone runner
