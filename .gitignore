@@ -1,14 +1,29 @@
+ilipy-kernel/
+ilipython
+.venv
+.venv-ili/
+.vscode/
+
 __pycache__/
 *.py[cod]
 *.egg-info/
 .pytest_cache/
+*.whl
+*.pptx
 
 # training artifacts and precomputed datasets
 runs/
 out/
+out_*/
 wandb/          # W&B local run dir; MUST NOT live at repo root (shadows `import wandb`)
 data/
 !data/**/README.md
 !data/**/*.md
 *.pt
 !tests/**/*.pt
+
+# QC kit ships code; weights/outputs stay local (zip separately if needed)
+inference_qc/checkpoints/
+inference_qc/outputs/
+inference_qc/*.ipynb
+inference_qc/Temp/
