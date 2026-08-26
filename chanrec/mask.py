@@ -190,7 +190,11 @@ class HardwareConstrainedMaskLayer(nn.Module):
         """Pin the layout (for eval, baselines, or the end of training)."""
         if mask is None:
             mask = self.hard_mask()
-        self.frozen_mask = mask.detach().reshape(1, self.cfg.total_channels).clone()
+        # Always re-register on the module device. A CPU keep_idx assigned onto a
+        # CUDA model used to replace the buffer and crash the next forward.
+        pinned = mask.detach().reshape(1, self.cfg.total_channels).to(
+            device=self.mask_weights.device, dtype=self.mask_weights.dtype)
+        self.register_buffer("frozen_mask", pinned)
         self._set_eval_hide()
         return self.frozen_mask
 
@@ -205,7 +209,7 @@ class HardwareConstrainedMaskLayer(nn.Module):
             self.eval_hide_idx = torch.empty(0, dtype=torch.long, device=on.device)
             return
         stride = max(1, on.numel() // k)
-        self.eval_hide_idx = on[::stride][:k].clone()
+        self.eval_hide_idx = on[::stride][:k].clone().to(self.mask_weights.device)
 
     def unfreeze(self) -> None:
         self.frozen_mask = torch.empty(0, device=self.mask_weights.device)
@@ -229,7 +233,7 @@ class HardwareConstrainedMaskLayer(nn.Module):
             # numbers describe the layout the hardware will actually ship.
             mask = fixed_mask(self.cfg, "random").to(full_iq.device, full_iq.dtype)
         elif self.is_frozen:
-            mask = self.frozen_mask.to(full_iq.dtype)
+            mask = self.frozen_mask.to(device=full_iq.device, dtype=full_iq.dtype)
         else:
             cfg = self.cfg
             scale = 1.0 / (b * ch * t) if cfg.normalize_grad else 1.0

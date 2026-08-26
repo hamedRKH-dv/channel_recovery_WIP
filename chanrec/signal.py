@@ -47,6 +47,22 @@ def iq_to_complex(iq: torch.Tensor) -> torch.Tensor:
     return torch.complex(iq[:, 0], iq[:, 1])
 
 
+def fold_angles(iq: torch.Tensor) -> torch.Tensor:
+    """``[B, 2A, T, N] -> [B*A, 2, T, N]``; a no-op when already two-channel.
+
+    Complex-valued losses and metrics go through :func:`iq_to_complex`, which reads channels
+    0 and 1 only. On a fused multi-angle stack that would silently score the first angle and
+    ignore the rest, so such tensors must be folded into the batch axis first. Relies on the
+    IQ-pair-major channel contract (see chanrec/deep_interp.py).
+    """
+    if iq.shape[1] <= 2:
+        return iq
+    if iq.shape[1] % 2:
+        raise ValueError(f"expected an even channel count, got {iq.shape[1]}")
+    b, c, t, n = iq.shape
+    return iq.reshape(b * (c // 2), 2, t, n)
+
+
 def envelope(iq: torch.Tensor, dim: int = 1) -> torch.Tensor:
     """sqrt(I^2 + Q^2) along the I/Q axis."""
     return torch.sqrt(iq.pow(2).sum(dim=dim).clamp_min(EPS))

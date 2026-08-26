@@ -31,9 +31,11 @@ from .deep_interp import (DeepInterpDataset, keep_idx_for_task, mask_from_keep_i
                           probe_frames, remap_shard_path, scatter_to_even_grid)
 from .diffusion import (ChannelDiffusionDenoiser, DiffusionConfig, NoiseSchedule,
                         build_diffusion_model, diffusion_loss, masked_sample)
-from .engine import Trainer, build_optimizer, build_scheduler
+from .engine import (Trainer, bind_cascade, build_optimizer, build_scheduler,
+                     load_stage2, transfer_body_weights)
 from .geometry import ArrayGeometry
-from .losses import ChannelRecoveryLoss, CoherenceLoss, LossConfig, kspace_loss, masked_nmse
+from .losses import (ChannelRecoveryLoss, CoherenceLoss, LossConfig, kspace_loss, masked_nmse,
+                     phase_align_loss)
 from .mask import (GroupedTopKSTE, HardwareConstrainedMaskLayer, MaskConfig,
                    export_hardware_layout, fixed_mask, mask_report)
 from .metrics import (channel_correlation, evaluate, gcnr, lateral_fwhm, phase_rmse, psnr,
@@ -54,7 +56,7 @@ __all__ = [
     "ChannelDiffusionDenoiser", "NoiseSchedule", "build_diffusion_model",
     "diffusion_loss", "masked_sample",
     "DifferentiableDASBeamformer",
-    "ChannelRecoveryLoss", "CoherenceLoss", "masked_nmse", "kspace_loss",
+    "ChannelRecoveryLoss", "CoherenceLoss", "masked_nmse", "kspace_loss", "phase_align_loss",
     "evaluate", "ssim", "psnr", "gcnr", "lateral_fwhm", "phase_rmse",
     "channel_correlation", "spatial_bandwidth_report",
     "PlaneWaveScattererSimulator", "SimulatedFrames", "FrameTensorDataset",
@@ -65,7 +67,8 @@ __all__ = [
     "zero_fill", "nearest_neighbor_fill", "linear_interp_fill",
     "prod_fill_128", "prod_linear_densify_256",
     "compare_baselines", "format_comparison",
-    "Trainer", "build_optimizer", "build_scheduler",
+    "Trainer", "bind_cascade", "build_optimizer", "build_scheduler",
+    "load_stage2", "transfer_body_weights",
     "hilbert_analytic", "rf_to_iq", "iq_to_complex", "envelope", "log_envelope",
     "moveout_phase", "rotation_planes", "rotate_iq", "channel_coherence",
 ]

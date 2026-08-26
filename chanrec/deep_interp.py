@@ -9,10 +9,14 @@ Tensor contracts (match the freeze README):
     Dataset out : float32 ``[2, T, N]`` = ``[2, 204, 128]`` I/Q
 
   Three-angle (ThreeAngleDataset):
-    Dataset out : float32 ``[6, T, N]`` — three angle pairs stacked along the channel
-    axis.  Layout is controlled by ``iq_layout``:
-      "paired"  → [I₀, Q₀, I₁, Q₁, I₂, Q₂]  (Zero / Neg / Pos adjacent in pairs)
-      "split"   → [I₀, I₁, I₂, Q₀, Q₁, Q₂]  (all I-channels first, then all Q)
+    Dataset out : float32 ``[6, T, N]`` = ``[I₀, Q₀, I₁, Q₁, I₂, Q₂]`` — Zero / Neg / Pos
+    angle pairs stacked along the channel axis.
+
+    This IQ-pair-major order is a *contract*, not a tuning knob: losses and metrics fold
+    ``[B, 2A, T, N] -> [B*A, 2, T, N]`` to reuse the two-channel complex ops, which is only
+    correct when each angle's I and Q are adjacent. Reordering the channels would not change
+    the function a dense stem convolution can represent anyway (a Conv2d learns one weight
+    per input channel, so an input permutation is absorbed by permuting its weights).
 
 CSV ``shard_path`` values are Windows absolute paths from the build machine; always remap
 via :func:`remap_shard_path` before opening a store.
@@ -22,7 +26,7 @@ from __future__ import annotations
 
 import csv
 from pathlib import Path
-from typing import Literal, Optional, Sequence
+from typing import Optional, Sequence
 
 import numpy as np
 import torch
@@ -303,15 +307,18 @@ def build_3ch_frame_rows(
 
 class ThreeAngleDataset(Dataset):
     """
-    One item = one physical shot at three steering angles, stacked as ``{"iq": [6, T, N]}``.
+    One item = one physical shot at three steering angles, stacked as ``{"iq": [6, T, N]}``
+    in ``[I₀, Q₀, I₁, Q₁, I₂, Q₂]`` order (Zero, Neg, Pos).
 
-    Layout is controlled by ``iq_layout``:
-      ``"paired"``  →  ``[I₀, Q₀, I₁, Q₁, I₂, Q₂]``  (Zero / Neg / Pos pairs adjacent)
-      ``"split"``   →  ``[I₀, I₁, I₂, Q₀, Q₁, Q₂]``  (I-block then Q-block)
+    The same physical channels are missing in all three angles — one array, one firing
+    pattern — so a single ``[1, N]`` mask applies to the whole stack.
 
-    The same physical channels are missing in all three angles, so one mask applies to all.
-    Opens Zarr stores lazily; caches the last three handles (one per angle family) to avoid
-    reopening on every ``__getitem__`` when frames are accessed in clip order.
+    Each angle is peak-normalised independently by :func:`complex_frame_to_iq`, matching how
+    the single-angle pipeline normalises and keeping metrics comparable with the existing
+    single-angle checkpoints. Cross-angle *relative* amplitude is therefore not preserved.
+
+    Set ``out_channels`` to scatter the stored 128 channels onto the even slots of a wider
+    aperture (the ``rx128_to_256`` densify task).
     """
 
     def __init__(
@@ -323,7 +330,7 @@ class ThreeAngleDataset(Dataset):
         seed: int = 0,
         expected_channels: int = 128,
         expected_samples: int = 204,
-        iq_layout: Literal["paired", "split"] = "paired",
+        out_channels: Optional[int] = None,
         profiles: Optional[Sequence[str]] = None,
     ):
         try:
@@ -334,9 +341,6 @@ class ThreeAngleDataset(Dataset):
                 'pip install "zarr>=2.16,<3" numcodecs'
             ) from exc
 
-        if iq_layout not in ("paired", "split"):
-            raise ValueError(f"iq_layout must be 'paired' or 'split', got {iq_layout!r}")
-
         self.release_root = Path(release_root).resolve()
         if not (self.release_root / "processed" / "base_128").is_dir():
             raise FileNotFoundError(
@@ -344,7 +348,7 @@ class ThreeAngleDataset(Dataset):
             )
         self.expected_channels = expected_channels
         self.expected_samples = expected_samples
-        self.iq_layout = iq_layout
+        self.out_channels = out_channels or expected_channels
         self.rows = build_3ch_frame_rows(
             self.release_root, split, sources, max_frames, seed, profiles=profiles)
         if not self.rows:
@@ -391,15 +395,28 @@ class ThreeAngleDataset(Dataset):
         iq_z = self._load_angle(row["shard_path_zero"], idx)   # [2, T, N]
         iq_n = self._load_angle(row["shard_path_neg"],  idx)
         iq_p = self._load_angle(row["shard_path_pos"],  idx)
-
-        if self.iq_layout == "paired":
-            # [I₀, Q₀, I₁, Q₁, I₂, Q₂]  — each pair is a contiguous block
-            iq = torch.cat([iq_z, iq_n, iq_p], dim=0)          # [6, T, N]
-        else:  # split
-            # [I₀, I₁, I₂, Q₀, Q₁, Q₂]  — I-block then Q-block
-            iq = torch.cat([
-                iq_z[0:1], iq_n[0:1], iq_p[0:1],               # I channels
-                iq_z[1:2], iq_n[1:2], iq_p[1:2],               # Q channels
-            ], dim=0)                                            # [6, T, N]
-
+        iq = torch.cat([iq_z, iq_n, iq_p], dim=0)              # [6, T, N], IQ-pair-major
+        if self.out_channels != iq.shape[-1]:
+            iq = scatter_to_even_grid(iq, self.out_channels)
         return {"iq": iq}
+
+
+def probe_frames_3ch(
+    release_root: str | Path,
+    n: int = 2,
+    split: str = "val",
+    sources: Sequence[str] = ("lab", "run"),
+    seed: int = 0,
+    out_channels: Optional[int] = None,
+    profiles: Optional[Sequence[str]] = None,
+) -> torch.Tensor:
+    """Stack ``n`` triples' *zero* angle as ``[n, 2, T, N]`` for the feasibility gate.
+
+    The gate measures spatial-frequency occupancy of the aperture, which is a property of
+    the acquisition, not of how many angles get fused. Probing one angle keeps the reported
+    occupancy directly comparable with the single-angle runs.
+    """
+    ds = ThreeAngleDataset(
+        release_root, split=split, sources=sources, max_frames=max(n, 1), seed=seed,
+        out_channels=out_channels, profiles=profiles)
+    return torch.stack([ds[i]["iq"][:2] for i in range(min(n, len(ds)))])

@@ -86,28 +86,53 @@ class _ConvBlock(nn.Module):
 
 class WCBADLBody(nn.Module):
     """
-    Two-level wavelet U-Net. Input [B,in_ch,T,N] -> [B,2,T,N].
+    Wavelet U-Net. Input [B,in_ch,T,N] -> [B,out_ch,T,N].
 
-    Level count is fixed at 2: enough multi-scale for T=204 without starving the axial axis.
+    ``levels=2`` is the shipped body (T=204 fits without starving time). ``levels=3`` adds
+    one coarser scale so the student can hold more of the teacher's envelope. Matching
+    names/shapes (enc0, enc1, up1, dec1, up0, dec0, head) still ``--init-from`` a 2-level
+    ckpt; new ``enc2`` / ``bot`` / ``up2`` / ``dec2`` start random.
+
+    ``out_ch`` is 2 for single-angle and 2*n_angles when several steering angles are fused
+    in one pass.
     """
 
-    def __init__(self, in_ch: int = 3, width: int = 48, pad_mode: str = "replicate"):
+    def __init__(self, in_ch: int = 3, width: int = 48, pad_mode: str = "replicate",
+                 out_ch: int = 2, levels: int = 2):
         super().__init__()
+        if levels not in (2, 3):
+            raise ValueError(f"WCBADLBody levels must be 2 or 3, got {levels}")
+        self.levels = levels
         w = width
         self.enc0 = _ConvBlock(in_ch, w, pad_mode)            # -> w
         self.enc1 = _ConvBlock(4 * w, 2 * w, pad_mode)        # DWT(e0)=4w -> 2w
-        self.bot = _ConvBlock(8 * w, 4 * w, pad_mode)         # DWT(e1)=8w -> 4w
-        # IWT packs 4 groups -> up channels; concat matching skip.
-        self.up1 = nn.Conv2d(4 * w, 4 * (2 * w), 1)           # -> IWT 2w, + e1 2w = 4w
+        if levels == 2:
+            self.enc2 = None
+            self.bot = _ConvBlock(8 * w, 4 * w, pad_mode)     # DWT(e1)=8w -> 4w
+            self.up2 = None
+            self.dec2 = None
+            self.up1 = nn.Conv2d(4 * w, 4 * (2 * w), 1)       # -> IWT 2w, + e1 2w = 4w
+        else:
+            self.enc2 = _ConvBlock(8 * w, 4 * w, pad_mode)    # DWT(e1)=8w -> 4w
+            self.bot = _ConvBlock(16 * w, 8 * w, pad_mode)    # DWT(e2)=16w -> 8w
+            self.up2 = nn.Conv2d(8 * w, 4 * (4 * w), 1)       # -> IWT 4w, + e2 4w = 8w
+            self.dec2 = _ConvBlock(8 * w, 4 * w, pad_mode)
+            self.up1 = nn.Conv2d(4 * w, 4 * (2 * w), 1)
         self.dec1 = _ConvBlock(4 * w, 2 * w, pad_mode)
         self.up0 = nn.Conv2d(2 * w, 4 * w, 1)                 # -> IWT w, + e0 w = 2w
         self.dec0 = _ConvBlock(2 * w, w, pad_mode)
-        self.head = nn.Conv2d(w, 2, 3, padding=1, padding_mode=pad_mode)
+        self.head = nn.Conv2d(w, out_ch, 3, padding=1, padding_mode=pad_mode)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         e0 = self.enc0(x)
         e1 = self.enc1(haar_dwt2d(e0))
-        b = self.bot(haar_dwt2d(e1))
-        d1 = self.dec1(torch.cat([haar_iwt2d(self.up1(b), e1.shape[-2:]), e1], dim=1))
+        if self.levels == 2:
+            b = self.bot(haar_dwt2d(e1))
+            d1 = self.dec1(torch.cat([haar_iwt2d(self.up1(b), e1.shape[-2:]), e1], dim=1))
+        else:
+            e2 = self.enc2(haar_dwt2d(e1))
+            b = self.bot(haar_dwt2d(e2))
+            d2 = self.dec2(torch.cat([haar_iwt2d(self.up2(b), e2.shape[-2:]), e2], dim=1))
+            d1 = self.dec1(torch.cat([haar_iwt2d(self.up1(d2), e1.shape[-2:]), e1], dim=1))
         d0 = self.dec0(torch.cat([haar_iwt2d(self.up0(d1), e0.shape[-2:]), e0], dim=1))
         return self.head(d0)

@@ -15,6 +15,20 @@ from .prod_densify import prod_fill_128
 EPS = 1e-12
 
 
+def _prod_fill_angles(iq: torch.Tensor, mask: torch.Tensor,
+                      dt_us: float = 0.25, tx_delays_us=None) -> torch.Tensor:
+    """prod_fill_128 is 2-channel; apply it to each IQ pair of a fused stack."""
+    if iq.shape[1] <= 2:
+        return prod_fill_128(iq, mask, dt_us=dt_us, tx_delays_us=tx_delays_us)
+    if iq.shape[1] % 2:
+        raise ValueError(f"expected an even channel count, got {iq.shape[1]}")
+    parts = [
+        prod_fill_128(iq[:, 2 * a:2 * a + 2], mask, dt_us=dt_us, tx_delays_us=tx_delays_us)
+        for a in range(iq.shape[1] // 2)
+    ]
+    return torch.cat(parts, dim=1)
+
+
 def zero_fill(sparse_iq: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
     """The sub-sampled array as acquired. Scores rf_nmse_missing = 1.0 by construction."""
     return sparse_iq
@@ -100,11 +114,12 @@ def compare_baselines(model: ReceiverChannelRecoveryNet, gt: torch.Tensor,
     learned = model.mask_layer.hard_mask().to(device)
     results: dict[str, dict] = {}
 
-    layouts = {
-        "learned_mask": learned,
-        "uniform_mask": fixed_mask(cfg, "uniform").to(device),
-        "random_mask": fixed_mask(cfg, "random", generator).to(device),
-    }
+    layouts = {"learned_mask": learned}
+    # Cascade product is only defined when the 64-keep ⊆ 96-keep. A uniform/random 64
+    # can include n%4==3; bind_cascade would zero those measured channels before stage 2.
+    if not getattr(model, "_cascade_bound", False):
+        layouts["uniform_mask"] = fixed_mask(cfg, "uniform").to(device)
+        layouts["random_mask"] = fixed_mask(cfg, "random", generator).to(device)
     for name, mask in layouts.items():
         sparse = gt * mask.view(1, 1, 1, -1)
         results[name] = evaluate(model.reconstruct(sparse, mask), gt, mask, beamformer)
@@ -115,7 +130,7 @@ def compare_baselines(model: ReceiverChannelRecoveryNet, gt: torch.Tensor,
             results["linear_interp"] = evaluate(
                 linear_interp_fill(sparse, mask), gt, mask, beamformer)
             results["prod_interp"] = evaluate(
-                prod_fill_128(sparse, mask, dt_us=dt_us, tx_delays_us=tx_delays_us),
+                _prod_fill_angles(sparse, mask, dt_us=dt_us, tx_delays_us=tx_delays_us),
                 gt, mask, beamformer)
     if was_training:
         model.train()

@@ -134,9 +134,9 @@ class Config:
             raise ValueError("optim.accum_steps must be >= 1")
         if not 0.0 <= self.optim.mask_freeze_frac <= 1.0:
             raise ValueError("optim.mask_freeze_frac must be in [0, 1]")
-        if self.data.source == "deep_interp":
+        if self.data.source in ("deep_interp", "deep_interp_3ch"):
             if not self.data.release_root:
-                raise ValueError("data.release_root is required when source='deep_interp'")
+                raise ValueError(f"data.release_root is required when source={self.data.source!r}")
             if self.data.mask_policy not in ("learn", "fixed", "random", "hide_evens"):
                 raise ValueError(f"unknown data.mask_policy {self.data.mask_policy!r}")
             if self.data.mask_policy in ("fixed", "random", "hide_evens") and not self.data.task:
@@ -145,9 +145,50 @@ class Config:
                     f"(the layout that validation and the baselines are scored on)")
             if self.data.mask_policy == "hide_evens" and self.data.hide_k < 1:
                 raise ValueError("data.mask_policy='hide_evens' needs data.hide_k >= 1")
+            if self.data.source == "deep_interp_3ch" and self.net.n_angles != 3:
+                raise ValueError(
+                    "source='deep_interp_3ch' yields [6,T,N] stacks; set net.n_angles=3")
             if self.geometry.num_time_samples != 204:
                 # Soft check — freeze contract is 204; allow override but warn via summary.
                 pass
+        if self.loss.cascade_ckpt:
+            if self.data.mask_policy != "fixed":
+                raise ValueError(
+                    "cascade needs data.mask_policy=fixed so the 64-keep stays a subset "
+                    "of the 96-keep (random 64 can include n%4==3, which is stage 2's hole)")
+            if self.loss.cascade_unfreeze_step >= self.optim.max_steps:
+                raise ValueError(
+                    f"loss.cascade_unfreeze_step ({self.loss.cascade_unfreeze_step}) is not "
+                    f"before optim.max_steps ({self.optim.max_steps}); stage 2 would never "
+                    f"train. Use 0 to keep it frozen on purpose.")
+        elif self.loss.w_cascade > 0 or self.loss.cascade_unfreeze_step:
+            raise ValueError("loss.w_cascade / cascade_unfreeze_step need loss.cascade_ckpt")
+        if self.loss.teacher_ckpt:
+            if self.net.n_angles != 3:
+                raise ValueError(
+                    "loss.teacher_ckpt needs net.n_angles=3 — kit teachers consume "
+                    "Zero/Neg/Pos as a 6-channel stack")
+            if self.loss.w_teacher_env <= 0 and self.loss.w_teacher_iq <= 0:
+                raise ValueError("teacher_ckpt is set but both w_teacher_env and w_teacher_iq are 0")
+            # Prod lerp phase is below chance. Do not stack it with a kit teacher.
+            if self.loss.w_prod_env > 0 and (
+                self.loss.w_teacher_env > 0 or self.loss.w_teacher_iq > 0
+            ):
+                raise ValueError(
+                    "do not stack w_prod_env with teacher_*; prod dominates and "
+                    "its phase is uninformative. Set w_prod_env=0."
+                )
+            # On the recovery tasks every distilled slot has GT, so the teacher is a biased
+            # target competing with L_iq. That is a deliberate trade (variance for bias) and
+            # is allowed, but it must not out-weigh the labels.
+            if self.loss.w_iq > 0 and self.loss.missing_weight > 0:
+                gt_w = self.loss.w_iq * self.loss.missing_weight
+                kd_w = self.loss.w_teacher_env + self.loss.w_teacher_iq
+                if kd_w > gt_w:
+                    raise ValueError(
+                        f"distillation weight ({kd_w}) exceeds the GT weight on the same "
+                        f"slots (w_iq*missing_weight={gt_w}); the teacher would override "
+                        f"the labels. Lower w_teacher_*, or raise w_iq.")
 
     def summary(self) -> str:
         lines = [
@@ -156,20 +197,29 @@ class Config:
             f"mode={self.mask.mode} (group {self.mask.group_size}, "
             f"{self.mask.active_per_group} on per group), ste={self.mask.ste}, "
             f"trainable={self.mask.trainable}",
-            f"net        : arch={self.net.arch}, width={self.net.width}, "
+            f"net        : arch={self.net.arch}, n_angles={self.net.n_angles}, "
+            f"width={self.net.width}, "
             f"dilations={tuple(self.net.dilations)}, "
             f"dc={self.net.dc_mode}, feed_mask={self.net.feed_mask}, "
             f"align={self.net.align_moveout}, prod_init={self.net.prod_init}",
-            f"loss       : iq={self.loss.w_iq} hidden={self.loss.w_hidden} "
+            f"loss       : iq={self.loss.w_iq} env={self.loss.w_env} "
+            f"hidden={self.loss.w_hidden} "
             f"dtw={self.loss.w_dtw} cycle={self.loss.w_cycle} ei={self.loss.w_ei} "
             f"beam={self.loss.w_beam} coh={self.loss.w_coherence} "
-            f"kspace={self.loss.w_kspace}",
+            f"kspace={self.loss.w_kspace} prod_env={self.loss.w_prod_env} "
+            f"(tau={self.loss.prod_tau} decay={self.loss.prod_decay_steps}) "
+            f"phase={self.loss.w_phase} cascade={self.loss.cascade_ckpt or 'off'} "
+            f"(w={self.loss.w_cascade} unfreeze@{self.loss.cascade_unfreeze_step or 'never'}) "
+            f"teacher={self.loss.teacher_ckpt or 'off'}"
+            + (f" (env={self.loss.w_teacher_env} iq={self.loss.w_teacher_iq}"
+               f" decay={self.loss.teacher_decay_steps})"
+               if self.loss.teacher_ckpt else ""),
             f"beamformer : {self.beamformer.num_depths} depths, F/{self.beamformer.f_number}, "
             f"{self.beamformer.apod}",
             f"data       : {self.data.source}, batch={self.data.batch_size}, "
             f"workers={self.data.num_workers}",
         ]
-        if self.data.source == "deep_interp":
+        if self.data.source in ("deep_interp", "deep_interp_3ch"):
             lines.append(
                 f"             release={self.data.release_root}, task={self.data.task}, "
                 f"mask_policy={self.data.mask_policy}, sources={list(self.data.sources)}"

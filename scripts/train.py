@@ -46,13 +46,21 @@ def parse_args() -> argparse.Namespace:
     return p.parse_args()
 
 
+def _is_deep_interp(cfg: Config) -> bool:
+    return cfg.data.source in ("deep_interp", "deep_interp_3ch")
+
+
 def _probe_frames(cfg: Config) -> torch.Tensor:
     """Frames for the spatial-bandwidth gate — real data when that is the train source."""
-    if cfg.data.source == "deep_interp":
-        from chanrec.deep_interp import probe_frames
+    if _is_deep_interp(cfg):
+        from chanrec.deep_interp import probe_frames, probe_frames_3ch
         if not cfg.data.release_root:
-            raise ValueError("data.release_root is required for deep_interp")
-        return probe_frames(
+            raise ValueError(f"data.release_root is required for {cfg.data.source}")
+        # The 3-angle probe returns the zero angle only: the gate measures aperture
+        # occupancy, which does not depend on how many angles the network fuses, and a
+        # [n,2,T,N] probe keeps the number comparable with the single-angle runs.
+        probe = probe_frames_3ch if cfg.data.source == "deep_interp_3ch" else probe_frames
+        return probe(
             cfg.data.release_root, n=2, split="val",
             sources=cfg.data.sources, seed=cfg.data.val_seed,
             out_channels=cfg.geometry.num_channels,
@@ -84,6 +92,9 @@ def _pin_task_mask(model, cfg: Config) -> None:
             f"mask.active_channels={cfg.mask.active_channels}"
         )
     layout = mask_from_keep_idx(keep, cfg.mask.total_channels)
+    # keep_idx is CPU. freeze() also moves to the module device; pin here so a
+    # re-pin after model.to(cuda) / --init-from cannot leave a CPU buffer.
+    layout = layout.to(next(model.parameters()).device)
     model.mask_layer.cfg.trainable = False
     if cfg.data.mask_policy == "hide_evens":
         model.mask_layer.cfg.hide_k = cfg.data.hide_k
@@ -121,7 +132,7 @@ def main() -> int:
             f"(T={cfg.geometry.num_time_samples}, N={cfg.geometry.num_channels})"
         )
     report = spatial_bandwidth_report(probe, cfg.geometry, cfg.mask)
-    if cfg.data.source == "deep_interp":
+    if _is_deep_interp(cfg):
         print("deep_interp occupancy context (abort uses ~99%; synthetic-calibrated):")
         for ef in (0.50, 0.99):
             r = spatial_bandwidth_report(probe, cfg.geometry, cfg.mask,
@@ -151,6 +162,13 @@ def main() -> int:
     trainer = Trainer(cfg, model, criterion, infinite(train_loader), val_loader, beamformer)
     if args.init_from:
         trainer.load_checkpoint(args.init_from, weights_only_model=True)
+        # Pin again: --init-from used to copy same-shaped mask buffers and overwrite the
+        # task layout (96→64 transfer evaluated as 96 active). Body-only load skips them;
+        # re-pin still owns the published keep_idx if a future load path regresses.
+        _pin_task_mask(trainer.core, cfg)
+        # --init-from reloads the last conv; residual-on-prod needs it at 0 again.
+        if cfg.net.prod_init:
+            trainer.core._zero_output_head()
     if args.resume:
         trainer.load_checkpoint(args.resume)
 

@@ -13,9 +13,9 @@ from pathlib import Path
 import _bootstrap  # noqa: F401
 import torch
 
-from chanrec import (Config, DifferentiableDASBeamformer, build_model, compare_baselines,
-                     export_hardware_layout, format_comparison, mask_report,
-                     simulate_frames, spatial_bandwidth_report)
+from chanrec import (Config, DifferentiableDASBeamformer, bind_cascade, build_model,
+                     compare_baselines, export_hardware_layout, format_comparison,
+                     load_stage2, mask_report, simulate_frames, spatial_bandwidth_report)
 from chanrec.utils import resolve_device, set_seed
 from chanrec.viz import recovery_bmodes, save_bmode_visualizations
 
@@ -51,6 +51,18 @@ def _eval_frames(cfg: Config, n: int, seed: int, device: torch.device,
             cfg.data.release_root, n=n, split=split,
             sources=cfg.data.sources, seed=seed,
         ).to(device)
+    if cfg.data.source == "deep_interp_3ch":
+        from chanrec.deep_interp import ThreeAngleDataset
+        if not cfg.data.release_root:
+            raise ValueError("data.release_root is required for deep_interp_3ch")
+        # Full [n, 6, T, N] stack. probe_frames_3ch is gate-only (zero angle).
+        ds = ThreeAngleDataset(
+            cfg.data.release_root, split=split, sources=cfg.data.sources,
+            max_frames=n, seed=seed,
+            out_channels=cfg.geometry.num_channels,
+            profiles=cfg.data.profiles,
+        )
+        return torch.stack([ds[i]["iq"] for i in range(min(n, len(ds)))]).to(device)
     return simulate_frames(cfg.geometry, cfg.data, n, seed).to(device)
 
 
@@ -70,6 +82,11 @@ def main() -> int:
     model.load_state_dict(blob["model"], strict=False)
     model.mask_layer.freeze()
     model.eval()
+    if cfg.loss.cascade_ckpt or blob.get("stage2"):
+        s2, m96 = load_stage2(cfg, device, blob.get("stage2"))
+        if s2 is not None:
+            bind_cascade(model, s2, m96)
+            print(f"cascade: scoring the 64→96→128 product ({int(m96.sum())} mid keep)")
 
     print(f"eval split: {args.split}  frames={args.frames}")
     gt = _eval_frames(cfg, args.frames, args.seed, device, split=args.split)

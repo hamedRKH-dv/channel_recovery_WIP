@@ -46,10 +46,6 @@ class DataConfig:
     hide_k: int = 32                   # measured channels hidden per step (hide_evens)
     sources: Sequence[str] = field(default_factory=lambda: ("lab", "run"))
     profiles: Optional[Sequence[str]] = None  # e.g. ("ZeroAngle",); None = all
-    # Three-angle layout for deep_interp_3ch source:
-    #   "paired" → [I₀,Q₀,I₁,Q₁,I₂,Q₂]  (Zero/Neg/Pos IQ pairs adjacent)
-    #   "split"  → [I₀,I₁,I₂,Q₀,Q₁,Q₂]  (I-block first, then Q-block)
-    iq_layout: str = "paired"
     max_train_frames: Optional[int] = None   # subsample train for faster iteration
     max_val_frames: Optional[int] = None
     num_train: int = 512               # frames for cached/finite datasets
@@ -372,22 +368,21 @@ def build_dataloaders(geom: ArrayGeometry, cfg: DataConfig, seed: int = 0,
             raise ValueError(f"unknown data.mask_policy {cfg.mask_policy!r}")
         if cfg.mask_policy in ("fixed", "random", "hide_evens") and not cfg.task:
             raise ValueError(f"data.mask_policy={cfg.mask_policy!r} requires data.task")
-        if cfg.iq_layout not in ("paired", "split"):
-            raise ValueError(f"data.iq_layout must be 'paired' or 'split', got {cfg.iq_layout!r}")
+        store_channels = 128 if cfg.task == "rx128_to_256" else geom.num_channels
         train_set = ThreeAngleDataset(
             cfg.release_root, split="train", sources=cfg.sources,
             max_frames=cfg.max_train_frames, seed=seed,
-            expected_channels=geom.num_channels,
+            expected_channels=store_channels,
             expected_samples=geom.num_time_samples,
-            iq_layout=cfg.iq_layout,
+            out_channels=geom.num_channels,
             profiles=cfg.profiles,
         )
         val_set = ThreeAngleDataset(
             cfg.release_root, split="val", sources=cfg.sources,
             max_frames=cfg.max_val_frames or cfg.num_val, seed=cfg.val_seed,
-            expected_channels=geom.num_channels,
+            expected_channels=store_channels,
             expected_samples=geom.num_time_samples,
-            iq_layout=cfg.iq_layout,
+            out_channels=geom.num_channels,
             profiles=cfg.profiles,
         )
         shuffle = True

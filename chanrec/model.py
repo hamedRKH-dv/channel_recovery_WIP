@@ -33,11 +33,12 @@ class NetConfig:
     # complex correlation across the aperture from ~0.24 to ~0.32 on the Immersion UT freeze,
     # which is the quantity channel interpolation actually depends on. Needs the geometry, so
     # build with build_model(..., geom=cfg.geometry). Losses and metrics stay in raw I/Q.
-    arch: str = "dilated"          # "dilated" (default) | "wcbadl" (Haar U-Net + CBAM)
+    arch: str = "dilated"          # dilated | wcbadl | nafnet | branched
     n_angles: int = 1
     # Number of steering angles fused in one forward pass (1 = single-angle, 3 = Zero+Neg+Pos).
     # When n_angles=3 the network expects [B, 6, T, N] input and produces [B, 6, T, N] output
     # (two IQ channels per angle).  align_moveout must be False for n_angles > 1.
+    wavelet_levels: int = 2        # W-CBADL Haar depths; 2 is the shipped body, 3 is the extra scale
 
 
 class ReceiverChannelRecoveryNet(nn.Module):
@@ -75,20 +76,35 @@ class ReceiverChannelRecoveryNet(nn.Module):
         in_ch = n_iq + 1 if net_cfg.feed_mask else n_iq
         if net_cfg.arch == "wcbadl":
             from .wcbadl import WCBADLBody
-            self.body = WCBADLBody(in_ch, net_cfg.width, net_cfg.pad_mode)
+            self.body = WCBADLBody(in_ch, net_cfg.width, net_cfg.pad_mode,
+                                      out_ch=n_iq, levels=net_cfg.wavelet_levels)
+            self.stem = self.down1 = self.down2 = self.bottleneck = None
+            self.expand = self.head = self.shuffle = None
+        elif net_cfg.arch == "nafnet":
+            from .nafnet import NAFNetBody
+            self.body = NAFNetBody(in_ch, net_cfg.width, net_cfg.pad_mode, out_ch=n_iq)
+            self.stem = self.down1 = self.down2 = self.bottleneck = None
+            self.expand = self.head = self.shuffle = None
+        elif net_cfg.arch == "branched":
+            from .branched import BranchedBody
+            self.body = BranchedBody(in_ch, net_cfg.width, net_cfg.pad_mode,
+                                     out_ch=n_iq, n_angles=net_cfg.n_angles)
             self.stem = self.down1 = self.down2 = self.bottleneck = None
             self.expand = self.head = self.shuffle = None
         elif net_cfg.arch == "dilated":
             self.body = None
             self._build_dilated(net_cfg, in_ch)
         else:
-            raise ValueError(f"unknown net.arch {net_cfg.arch!r}; use 'dilated' or 'wcbadl'")
+            raise ValueError(f"unknown net.arch {net_cfg.arch!r}; "
+                             f"use 'dilated', 'wcbadl', 'nafnet', or 'branched'")
         if net_cfg.prod_init:
             self._zero_output_head()
 
     def _zero_output_head(self) -> None:
         """Last conv → 0 so reconstruct equals the prod fill at step 0 (residual starts at 0)."""
         last = self.head[-1] if self.head is not None else None
+        if last is None and self.body is not None:
+            last = getattr(self.body, "head", None)
         if last is None or not isinstance(last, nn.Conv2d):
             return
         nn.init.zeros_(last.weight)
@@ -194,10 +210,14 @@ def fill_prod_odds(sparse_iq: torch.Tensor) -> torch.Tensor:
 
 
 def _maybe_fill_prod_odds(sparse_iq: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
-    """Apply fill_prod_odds only when evens are measured and odds are holes (not cycle)."""
+    """Seed holes with linear fill. Skip cycle (odd-keep) so those measurements stay intact."""
     m = mask.reshape(-1)
     if m.numel() < 4:
         return sparse_iq
-    if float(m[0::2].mean()) > 0.5 and float(m[1::2].mean()) < 0.5:
+    even, odd = m[0::2] > 0.5, m[1::2] > 0.5
+    if bool(even.all()) and not bool(odd.any()):
         return fill_prod_odds(sparse_iq)
-    return sparse_iq
+    if not bool(even.any()) and bool(odd.all()):
+        return sparse_iq
+    from .baselines import linear_interp_fill
+    return linear_interp_fill(sparse_iq, mask)

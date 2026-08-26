@@ -12,7 +12,7 @@ from .beamformer import DifferentiableDASBeamformer
 from .geometry import ArrayGeometry
 from .losses import masked_nmse
 from .mask import MaskConfig
-from .signal import envelope, iq_to_complex, log_envelope
+from .signal import envelope, fold_angles, iq_to_complex, log_envelope
 
 EPS = 1e-12
 
@@ -138,6 +138,10 @@ def channel_correlation(pred_iq: torch.Tensor, target_iq: torch.Tensor,
 def evaluate(pred_iq: torch.Tensor, target_iq: torch.Tensor, mask: torch.Tensor,
              beamformer: Optional[DifferentiableDASBeamformer] = None,
              dynamic_range: float = 50.0) -> dict:
+    # Multi-angle stacks are scored as independent frames sharing one layout: the same
+    # physical channels are missing in every angle, so the [1, N] mask still applies and the
+    # aggregate NMSE is unchanged by the fold.
+    pred_iq, target_iq = fold_angles(pred_iq), fold_angles(target_iq)
     ph_rmse, ph_valid = phase_rmse(pred_iq, target_iq, mask)
     out = {
         "rf_nmse": float(masked_nmse(pred_iq, target_iq)),
