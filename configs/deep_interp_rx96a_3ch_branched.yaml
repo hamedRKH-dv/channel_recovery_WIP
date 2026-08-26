@@ -1,0 +1,19 @@
+# Xiao TUFFC 2024 branched CNN: shared encoder, fuse three steering angles, decode each.
+#
+# Fair vs wcbadl_rx96a_3ch / branched_96 QC. Needs Zero+Neg+Pos at train and inference.
+# Cannot --init-from single-angle W-CBADL (in_ch 3 vs 7).
+#
+#   python scripts/train.py --config configs/deep_interp_rx96a_3ch_branched.yaml
+
+_base_: deep_interp_rx96a_3ch_wcbadl.yaml
+
+net:
+  arch: branched
+
+optim:
+  max_steps: 20000
+  net_lr: 1.0e-4
+
+runtime:
+  out_dir: runs/deep_interp_rx96a_3ch_branched
+  wandb_run: rx96a_3ch_branched

@@ -1,0 +1,39 @@
+# 64→128, three-angle W-CBADL, distilled from the 100 MB branched teacher.
+#
+# The recommended order is:
+#   1. Train rx96a distill:  deep_interp_rx96a_3ch_wcbadl_distill.yaml
+#   2. Transfer into this run (64 is the harder task; warm-starting is the highest-value lever)
+#
+# HOW TO RUN
+# ----------
+#   python scripts/train.py \
+#       --config configs/deep_interp_rx64_3ch_wcbadl_distill.yaml \
+#       --init-from runs/deep_interp_rx96a_3ch_wcbadl_distill/best.pt
+#
+# Alternatively, warm-start from the non-distilled 96 student:
+#
+#   python scripts/train.py \
+#       --config configs/deep_interp_rx64_3ch_wcbadl_distill.yaml \
+#       --init-from inference_qc/checkpoints/wcbadl_rx96a_3ch/best.pt
+#
+# See deep_interp_rx96a_3ch_wcbadl_distill.yaml for full motivation.
+# The branched_64 teacher was trained on the rx64→128 task — it is the correct teacher for
+# this student even though both teachers share the same architecture and size.
+
+_base_: deep_interp_rx64_3ch_wcbadl_from96.yaml
+
+loss:
+  teacher_ckpt: inference_qc/checkpoints/branched_64
+  w_env: 0.5              # hard envelope vs GT
+  w_teacher_env: 0.25     # soft envelope vs branched_64
+  w_teacher_iq: 0.0
+  teacher_decay_steps: 0
+
+optim:
+  net_lr: 1.0e-4
+  max_steps: 30000       # 64 runs turn over inside 30k; watch best.pt and stop early
+
+runtime:
+  out_dir: runs/deep_interp_rx64_3ch_wcbadl_distill
+  wandb_run: rx64_3ch_wcbadl_distill
+  val_every: 500

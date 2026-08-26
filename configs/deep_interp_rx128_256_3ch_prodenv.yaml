@@ -1,0 +1,67 @@
+# E1 — 128→256 densify, 3-angle W-CBADL, production-envelope weak supervision.
+#
+# THE POINT. Until this config, no term in any 128→256 run touched an odd slot. The base
+# zeroes w_iq/missing/measured/beam/coh/kspace and A3 adds only w_hidden, which masks to the
+# 32 hidden EVENS -- at step 20400 of rx128_256_3ch_wcbadl, total == iq_hidden ==
+# nmse_hidden_evens == 0.2818968765437603, one term, evens only. The odd slots, which are the
+# entire deliverable, were unconstrained hallucination (iq_missing 2.44 against zero odds).
+#
+# Why the ENVELOPE of prod and not prod itself. Measured on 64 labelled val frames with
+# scripts/probe_phase_predictability.py, hiding the odd channels of the stored 128:
+#
+#   fill              nmse_complex   nmse_envelope   cos(dphi) vs truth
+#   zero              1.0000         1.0000          --
+#   linear (= prod)   1.7787         0.2691          -0.0404
+#   prod env + noise  1.5410         0.2691          -0.0004      <- random-phase control
+#   nearest           2.2592         0.2216          -0.0407
+#
+# Prod's envelope is a 3.7x-informative teacher. Prod's PHASE is below chance: cos -0.04
+# against a -0.00 control, phase_rmse 1.8171 rad against the uniform expectation
+# pi/sqrt(3) = 1.8138. Its complex NMSE (1.78) is worse than zero-filling AND worse than
+# keeping its envelope with the phase thrown away (1.54) -- a deterministic wrong phasor
+# costs more than an admitted unknown. So a complex L2 to prod would inject known-bad phase.
+# Take the envelope, refuse the phase.
+#
+# Where phase comes from instead: w_cycle (recovering the evens from the odds alone forces the
+# odds to carry the correct complex field) and w_ei (odd-shift T1, which does not commute with
+# even-subsampling). This envelope-anchor + operator-phase pairing is the one untried cell:
+#   D1     nothing on odds                  -> garbage, grating 0.516 ~ zero-fill 0.500
+#   D2     envelope only (DTW), no phase    -> coherence 0.013, worst measured
+#   D3     phase only (cycle), no anchor    -> converged to prod, ssim_net_vs_prod 0.955
+#   d3pp1  cycle+EI, NO data term at all    -> magnitude runaway, iq_missing 1.6e17
+# d3pp1 is the direct evidence that the surrogates need a data term underneath them, and an
+# envelope anchor is the cheapest one that does not lie about phase.
+#
+# Read cos_odds_vs_prod as a LEAK DETECTOR, not a score. Near 0 is correct and intended --
+# measured -0.0026 at step 3 here, with phase_rmse_odds_vs_prod 1.8173 rad against the
+# uniform expectation 1.8138, i.e. exactly chance. Drifting toward 1 means the anchor escaped
+# the envelope and is teaching prod's phase. (The prodenv_all arm sets prod_init and therefore
+# starts high by construction; there the same number has to FALL. Not so here.)
+#
+# Watch coherence_net for the opposite failure: it is lag-1 correlation of the output itself,
+# so smoothness inflates it (prod 0.804 vs 0.2314 for the physical array). Rising toward 0.8
+# is over-smoothing toward the minimum-norm solution, not fidelity. Starts at 0.0377.
+#
+# best_metric is NOT nmse_hidden_evens: NEXT.md §8 forbids it (§0d showed it selects a
+# strictly worse model than an earlier step). cycle at least requires the odds to carry a
+# recoverable complex field. grating/coherence_net are logged as guardrails, not selectors.
+#
+# Kill the run on either: nmse_hidden_evens exactly 0.0 (degenerate hidden set), or
+# iq_missing past ~1e3 (odds unanchored again).
+#
+#   python scripts/train.py --config configs/deep_interp_rx128_256_3ch_prodenv.yaml \
+#       --init-from runs/deep_interp_rx96a_3ch_wcbadl/best.pt
+
+_base_: deep_interp_rx128_256_3ch_wcbadl.yaml
+
+loss:
+  w_prod_env: 1.0       # the only term on the odd slots; 1.0 to match w_hidden's authority
+  prod_tau: 0.0         # hard anchor: E1 is the well-posed reference, E2 hinges it
+  w_cycle: 0.25         # phase, via the measurement operator rather than via a teacher
+  w_ei: 0.5             # half of d3pp1's 1.0 until an arm shows EI is safe beside the anchor
+
+runtime:
+  out_dir: runs/deep_interp_rx128_256_3ch_prodenv
+  wandb_run: rx128_256_3ch_prodenv
+  best_metric: cycle
+  best_mode: min

@@ -1,0 +1,66 @@
+# A3 — 128→256 densify, three-angle fusion, W-CBADL, SSDU-anchored.
+#
+# READ THIS BEFORE RUNNING. This freeze has no odd-slot ground truth. deep_interp.py
+# scatters the stored 128 channels onto the even slots of a 256 grid and leaves the odds
+# zero, so a *supervised* 128→256 run trains against zeros. That is why this config keeps
+# the SSDU (hide-evens) objective instead of inheriting deep_interp_rx128_256_sup.yaml:
+# hiding measured evens and predicting them is the only real supervision available here.
+# Switch to the supervised line only once the even/odd capture lands (docs/CAPTURE_REQUEST.md).
+#
+# Why NOT the d3pp1 recipe. rx128_256_d3pp1_v01 diverged outright — iq_missing 1.76e17 with
+# nmse_hidden_evens pinned at exactly 0. The cause is visible in the config stack rather than
+# the data: the base sets w_iq=0 / missing_weight=0 / measured_weight=0, and d3pp1 then set
+# w_hidden=0 on top. That left cycle (0.25) and EI (1.0) as the entire objective, with no
+# data term anchoring the odd slots at all. Under dc_mode=replace the measured channels are
+# copied through bit-exact, so both surrogates can be satisfied while the unconstrained odd
+# slots run away to arbitrary magnitude — which is precisely what the 1.76e17 is. This config
+# therefore keeps w_hidden=1.0 as the anchor and leaves w_cycle and w_ei at zero. Reintroduce
+# them only as small additions on top of a data term, never as a replacement for one.
+#
+# Divergence guardrails — kill the run if either shows up:
+#   * nmse_hidden_evens exactly 0.0  → the hidden set is degenerate, the metric is vacuous
+#   * iq_missing climbing past ~1e3  → the odd slots are unanchored again
+#
+# What three angles add here. The freeze cannot tell you whether an invented odd slot is
+# correct, but it can tell you whether it is *consistent*: the same scatterer appears in
+# Zero/Neg/Pos at a predictable angle-dependent lateral shift, so an invented channel that is
+# physically implausible disagrees across angles. That is a genuinely stronger constraint
+# than any single-angle self-supervision, and it is the main reason to expect this line to
+# behave better than the single-angle densify attempts did.
+#
+# Where the honest 2× number comes from. It is A2, not this run. rx64→128 is the same 2×
+# recovery problem WITH real ground truth. Use A2 for the headline claim and this run for the
+# 256-grid deliverable; if they disagree, believe A2.
+#
+#   python scripts/train.py --config configs/deep_interp_rx128_256_3ch_wcbadl.yaml \
+#       --init-from runs/deep_interp_rx96a_3ch_wcbadl/best.pt
+#   python scripts/eval_densify256.py \
+#       --checkpoint runs/deep_interp_rx128_256_3ch_wcbadl/best.pt \
+#       --save-images runs/densify256_eval/3ch_wcbadl
+
+_base_: deep_interp_rx128_256.yaml
+
+data:
+  source: deep_interp_3ch
+
+net:
+  arch: wcbadl
+  n_angles: 3
+
+loss:
+  w_hidden: 1.0         # the anchor; do not zero this without adding another data term
+  w_cycle: 0.0          # both left off deliberately — see the d3pp1 note above
+  w_ei: 0.0
+
+optim:
+  net_lr: 1.0e-4        # fine-tune from the A1 body, not scratch
+  max_steps: 60000
+  accum_steps: 4
+  grad_clip: 0.5        # tighter than the 1.0 default: this objective has a proven blow-up
+
+runtime:
+  out_dir: runs/deep_interp_rx128_256_3ch_wcbadl
+  wandb: true
+  wandb_run: rx128_256_3ch_wcbadl
+  best_metric: nmse_hidden_evens
+  best_mode: min

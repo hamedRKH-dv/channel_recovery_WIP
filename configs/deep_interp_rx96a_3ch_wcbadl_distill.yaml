@@ -1,0 +1,62 @@
+# 96→128, three-angle W-CBADL, distilled from the 100 MB branched teacher.
+#
+# MOTIVATION
+# ----------
+# The student (W-CBADL, ~29 MB) beats the teacher (BranchedMultiAngleUNet, ~100 MB) on
+# beamforming coherence and phase metrics, but trails on envelope fidelity on missing
+# channels.  Response-based distillation (Hinton et al., 2015) is used to transfer the
+# teacher's amplitude advantage without contaminating the student's phase advantage.
+#
+# Hard GT stays dominant (w_iq=1.0 + w_env=0.5 vs GT). Soft teacher is a lighter
+# envelope prior (w_teacher_env=0.25). Teacher phase is not used (w_teacher_iq=0).
+#
+# THEORETICAL BASIS
+# -----------------
+# Amplitude and phase are independent in analytic signals (Oppenheim & Lim 1981).  The
+# teacher excels at amplitude because its deeper encoder (4 pooling levels vs 2 Haar levels
+# in W-CBADL) resolves low-frequency envelope structure better.  The student's Haar U-Net
+# is better at phase due to the lossless lifting scheme preserving fine-grained spectral
+# detail.  Distilling only amplitude therefore transfers complementary information.
+#
+# HOW TO RUN
+# ----------
+# Warm-start from the converged 3-angle student checkpoint — skipping this gives ~0.175
+# worse corr (every prior sweep showed transfer >> loss tweaks):
+#
+#   python scripts/train.py \
+#       --config configs/deep_interp_rx96a_3ch_wcbadl_distill.yaml \
+#       --init-from runs/deep_interp_rx96a_3ch_wcbadl/best.pt
+#
+# Or from the inference_qc checkpoint directly (same weights, different path):
+#
+#   python scripts/train.py \
+#       --config configs/deep_interp_rx96a_3ch_wcbadl_distill.yaml \
+#       --init-from inference_qc/checkpoints/wcbadl_rx96a_3ch/best.pt
+#
+# Dry-run sanity check (2 steps, no GPU needed):
+#
+#   python scripts/train.py \
+#       --config configs/deep_interp_rx96a_3ch_wcbadl_distill.yaml \
+#       --set optim.max_steps=2 runtime.device=cpu
+
+_base_: deep_interp_rx96a_3ch_wcbadl.yaml
+
+loss:
+  # Hard GT first (labels exist on every missing slot of this task):
+  #   w_iq  = 1.0 inherited  -- complex NMSE vs GT
+  #   w_env = 0.5            -- envelope NMSE vs GT (amplitude, no phase)
+  # Soft teacher second, lighter so it cannot override the labels:
+  teacher_ckpt: inference_qc/checkpoints/branched_96
+  w_env: 0.5
+  w_teacher_env: 0.25     # soft envelope; half of w_env
+  w_teacher_iq: 0.0       # do not distill phase -- student already wins there
+  teacher_decay_steps: 0
+
+optim:
+  # Fine-tune LR: already warm-started from a converged body.
+  net_lr: 1.0e-4
+  max_steps: 40000
+
+runtime:
+  out_dir: runs/deep_interp_rx96a_3ch_wcbadl_distill
+  wandb_run: rx96a_3ch_wcbadl_distill

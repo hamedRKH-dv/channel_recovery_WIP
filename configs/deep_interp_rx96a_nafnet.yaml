@@ -1,0 +1,20 @@
+# NAFNet-lite (Chen et al. ECCV 2022) on the canonical 96 recipe.
+#
+# Restoration SoTA that still trains in the same wall-clock band as W-CBADL.
+# Cannot --init-from W-CBADL (different body). 20k steps, scratch, same LR as newfreeze.
+# Kill if val rf_nmse_missing is worse than 0.218 after 10k.
+#
+#   python scripts/train.py --config configs/deep_interp_rx96a_nafnet.yaml
+
+_base_: deep_interp_rx96a_best.yaml
+
+net:
+  arch: nafnet
+
+optim:
+  max_steps: 20000
+  net_lr: 1.0e-4
+
+runtime:
+  out_dir: runs/deep_interp_rx96a_nafnet
+  wandb_run: rx96a_nafnet

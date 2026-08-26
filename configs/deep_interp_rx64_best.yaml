@@ -1,0 +1,19 @@
+# Canonical single-angle 64→128 recipe: the 96 W-CBADL body, fine-tuned at half LR.
+#
+# Do not trust runs/deep_interp_rx64_randmask_wcbadl_from96 — --init-from copied the 96
+# frozen_mask (same [1,128] shape), and that run's summary is 96/128 active. Retrain
+# after the body-only transfer fix.
+#
+# Init from the verified 96 weights, not the older randmask_wcbadl/best.pt:
+#
+#   python scripts/train.py --config configs/deep_interp_rx64_best.yaml \
+#       --init-from runs/deep_interp_rx96a_randmask_wcbadl_newfreeze/best.pt
+#
+# Kill if val layout is not 64 active, or if rf_nmse_missing is not clearly below the
+# labelled 64 scratch number (~0.31 on test). Select on rf_nmse_missing.
+
+_base_: deep_interp_rx64_randmask_wcbadl_from96.yaml
+
+runtime:
+  out_dir: runs/deep_interp_rx64_best
+  wandb_run: rx64_best

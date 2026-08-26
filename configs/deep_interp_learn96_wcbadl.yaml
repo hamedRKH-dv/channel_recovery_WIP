@@ -1,0 +1,32 @@
+# Missing cell: W-CBADL + STE layout search (learn96).
+#
+# Dilated STE (learn96 / learn96_long) never beat pinned rx96a and the 30k run froze the
+# mask while val was still falling. This swaps in the backbone that does not overfit, under
+# the longer mask schedule from learn96_long (60k, warmup 2k, freeze at 90%).
+#
+# Occupancy @99% is still ILL-POSED — allow_infeasible stays on. Expect nonzero hamming
+# until mask_freeze_frac; if the layout thrashes after freeze, this is the same failure
+# as dilated STE, not a backbone problem.
+#
+# Warm-start the body from the winning randmask W-CBADL checkpoint. Mask logits are a
+# different objective (STE vs pinned); --init-from keeps matching body keys and skips the
+# rest. Half LR: fine-tune, not scratch.
+#
+# Kill if rf_nmse_missing is worse than 0.253 (the pinned W-CBADL number) after the mask
+# freezes — STE is not paying for itself.
+#
+#   python scripts/train.py --config configs/deep_interp_learn96_wcbadl.yaml \
+#       --init-from runs/deep_interp_rx96a_randmask_wcbadl/best.pt
+
+_base_: deep_interp_learn96_long.yaml
+
+net:
+  arch: wcbadl
+
+optim:
+  net_lr: 1.0e-4
+
+runtime:
+  out_dir: runs/deep_interp_learn96_wcbadl
+  wandb: true
+  wandb_run: learn96_wcbadl

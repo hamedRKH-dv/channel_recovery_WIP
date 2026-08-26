@@ -1,0 +1,17 @@
+# Canonical single-angle 96→128 recipe.
+#
+# Verified on this freeze (runs/deep_interp_rx96a_randmask_wcbadl_newfreeze, 20k steps):
+#   rf_nmse_missing 0.218  phase 0.652 rad  corr 0.902  bmode_ssim 0.864
+# vs prod_interp 1.680 / 1.791 rad. Align, STE-layout, and 3-angle W-CBADL did not beat this
+# on channel metrics. 3-angle also cannot serve one-angle capture.
+#
+# Training: random AFE-legal 96/128 masks. Eval/inference: pinned rx96a (n % 4 != 3).
+# Use the newfreeze checkpoint as the production weights; this file retrains the same recipe.
+#
+#   python scripts/train.py --config configs/deep_interp_rx96a_best.yaml
+
+_base_: deep_interp_rx96a_randmask_wcbadl.yaml
+
+runtime:
+  out_dir: runs/deep_interp_rx96a_best
+  wandb_run: rx96a_best

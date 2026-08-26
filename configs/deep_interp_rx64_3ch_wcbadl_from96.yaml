@@ -1,0 +1,51 @@
+# A2 — 64→128, three-angle fusion, W-CBADL, warm-started from the 3-angle 96 model.
+#
+# Run A1 (configs/deep_interp_rx96a_3ch_wcbadl.yaml) FIRST — this config consumes its
+# checkpoint and there is no reason to run 64 from scratch:
+#
+#   rx64_wcbadl_from96   corr 0.863   (warm-started from the 96 model)
+#   rx64_randmask        corr 0.688   (scratch, same 64-channel setting)
+#
+# A 0.175 corr gap from warm-starting alone dwarfs every loss-term and architecture delta in
+# the sweep, which all sat inside 0.01. Transfer is the single highest-value lever available,
+# so the 64 recipe is defined as "fine-tune the 96 model", not as an independent experiment.
+#
+# The transfer here is exact, unlike A1's: both sides are n_angles=3 wcbadl with identical
+# in_ch=7 / out_ch=6, so every weight loads including enc0 and head. Mask logits are (1,128)
+# on both sides and _pin_task_mask overwrites them with the rx64 keep pattern before the
+# first step.
+#
+# 64→128 is the harder task (half the channels measured, occupancy unchanged), and it is the
+# 2× densify proxy that does have ground truth — unlike the 128→256 line, whose odd slots do
+# not exist in this freeze. Treat this run as the honest read on how far 2× recovery can go.
+#
+#   python scripts/train.py --config configs/deep_interp_rx64_3ch_wcbadl_from96.yaml \
+#       --init-from runs/deep_interp_rx96a_3ch_wcbadl/best.pt
+
+_base_: deep_interp_rx64_randmask.yaml
+
+data:
+  source: deep_interp_3ch
+
+net:
+  arch: wcbadl
+  n_angles: 3
+
+loss:
+  w_beam: 0.25
+  w_coherence: 0.5
+
+optim:
+  # Half the scratch LR: this is a fine-tune of a converged model, matching the convention in
+  # deep_interp_rx64_randmask_wcbadl_from96.yaml that produced the 0.863 result.
+  net_lr: 1.0e-4
+  # 30k, not 60k: every finished 64-channel run on this freeze converges inside 30k and then
+  # drifts up. Warm-starting shortens that further — watch for the turn and keep best.pt.
+  max_steps: 30000
+  accum_steps: 4
+
+runtime:
+  out_dir: runs/deep_interp_rx64_3ch_wcbadl_from96
+  wandb: true
+  wandb_run: rx64_3ch_wcbadl_from96
+  val_every: 500          # finer best.pt selection; this run is expected to turn over

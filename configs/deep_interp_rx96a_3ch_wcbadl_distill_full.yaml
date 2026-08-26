@@ -1,0 +1,22 @@
+# 96→128 3ch W-CBADL: distill teacher's full complex field, not envelope-only.
+#
+# Prior env-only distill matched |branched| (teacher_env 0.066) and did not move GT/BF.
+# This turns on w_teacher_iq (the knob that was 0). GT still wins ties:
+#   w_iq*missing = 1.0  >=  w_teacher_env + w_teacher_iq = 1.0
+#
+# Kill if val phase_rmse_missing rises while teacher_iq falls (copied teacher's phase,
+# lost the student's). Keep if iq_missing < 0.29 and bmode_ssim > 0.83.
+#
+#   python scripts/train.py \
+#       --config configs/deep_interp_rx96a_3ch_wcbadl_distill_full.yaml \
+#       --init-from runs/deep_interp_rx96a_3ch_wcbadl/best.pt
+
+_base_: deep_interp_rx96a_3ch_wcbadl_distill.yaml
+
+loss:
+  w_teacher_env: 0.5
+  w_teacher_iq: 0.5
+
+runtime:
+  out_dir: runs/deep_interp_rx96a_3ch_wcbadl_distill_full
+  wandb_run: rx96a_3ch_wcbadl_distill_full

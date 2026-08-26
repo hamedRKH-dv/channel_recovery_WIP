@@ -1,0 +1,25 @@
+# E2 — E1 with the envelope anchor hinged into a trust region.
+#
+# tau > 0 turns the anchor from a target into a bound: inside relu(err - 0.05) the prod term
+# contributes exactly zero gradient, so the model is free to leave prod's envelope, and only
+# pays once it drifts past 5% NMSE from it. That is the shape the goal actually calls for --
+# the weak label is a scaffold to be overcome, not a thing to reproduce. D3 already showed
+# what reproducing the interpolator looks like (ssim_net_vs_prod 0.955, recorded as parity,
+# not a win); a hard anchor cannot do better than its teacher by construction.
+#
+# A hinge is only well posed because other terms hold the odds inside the ball. With w_cycle,
+# w_ei and the E1 anchor all present the odds stay determined; a hinge with nothing else on
+# them would let them drift to the ball boundary in an arbitrary direction. Do not zero cycle
+# and ei here -- that is exactly the d3pp1 configuration that reached iq_missing 1.6e17.
+#
+#   python scripts/train.py --config configs/deep_interp_rx128_256_3ch_prodenv_hinge.yaml \
+#       --init-from runs/deep_interp_rx96a_3ch_wcbadl/best.pt
+
+_base_: deep_interp_rx128_256_3ch_prodenv.yaml
+
+loss:
+  prod_tau: 0.05
+
+runtime:
+  out_dir: runs/deep_interp_rx128_256_3ch_prodenv_hinge
+  wandb_run: rx128_256_3ch_prodenv_hinge

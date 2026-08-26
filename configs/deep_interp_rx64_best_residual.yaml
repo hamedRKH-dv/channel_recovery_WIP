@@ -1,0 +1,21 @@
+# Canonical 1-angle 64→128 plus residual-on-prod.
+#
+# Same recipe as rx64_best (W-CBADL, randmask, warm-start from newfreeze, half LR,
+# supervised IQ+beam+coh+kspace vs real GT). prod_init seeds holes with linear fill
+# so the net learns a correction; dc_mode=replace keeps measured channels bit-exact.
+# Do not add w_prod_env — that is a no-GT densify term. Control is rx64_best.
+#
+#   python scripts/train.py --config configs/deep_interp_rx64_best_residual.yaml \
+#       --init-from runs/deep_interp_rx96a_randmask_wcbadl_newfreeze/best.pt
+#
+# Kill if layout.txt is not 64/128 active. Bar: beat rx64_best on rf_nmse_missing
+# at matched budget; prod is 1.68, scratch ~0.31.
+
+_base_: deep_interp_rx64_best.yaml
+
+net:
+  prod_init: true
+
+runtime:
+  out_dir: runs/deep_interp_rx64_best_residual
+  wandb_run: rx64_best_residual

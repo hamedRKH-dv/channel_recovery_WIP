@@ -1,0 +1,27 @@
+# E3 — E1 with the envelope anchor retired linearly over the first 15k steps.
+#
+# Scaffold then release. w_prod_env is scaled by max(0, 1 - step/15000), so prod establishes a
+# plausible odd-slot magnitude field early -- when the odds would otherwise be noise and the
+# operator surrogates have nothing to work with -- and is then withdrawn completely, leaving
+# cycle and EI to hold the odds for the remaining 45k steps.
+#
+# This is the arm that tests the goal's premise directly: if the odds survive prod's
+# withdrawal, the model has internalised something prod does not have. If iq_missing climbs
+# after the weight reaches zero, the surrogates cannot stand alone at this geometry and the
+# anchor has to be permanent (E1/E2). Either result is informative, and the crossover is
+# visible in the logged prod_env_w.
+#
+# Watch the 15k neighbourhood specifically -- that is where d3pp1's failure would reappear if
+# it is going to, since past 15k this config IS d3pp1's objective plus w_hidden.
+#
+#   python scripts/train.py --config configs/deep_interp_rx128_256_3ch_prodenv_decay.yaml \
+#       --init-from runs/deep_interp_rx96a_3ch_wcbadl/best.pt
+
+_base_: deep_interp_rx128_256_3ch_prodenv.yaml
+
+loss:
+  prod_decay_steps: 15000
+
+runtime:
+  out_dir: runs/deep_interp_rx128_256_3ch_prodenv_decay
+  wandb_run: rx128_256_3ch_prodenv_decay

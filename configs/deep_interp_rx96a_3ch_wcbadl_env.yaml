@@ -1,0 +1,41 @@
+# 96→128, 3-angle W-CBADL, explicit ENVELOPE term against GT. No teacher.
+#
+# RUN THIS BEFORE THE DISTILL CONFIG. It is the control that decides whether distillation
+# is needed at all.
+#
+# The complaint is envelope quality on missing channels. On this task those channels HAVE
+# ground truth, so the envelope can be constrained directly and without bias:
+#
+#   w_env = 0.5   envelope NMSE vs GT, missing channels only
+#
+# Why this is not already covered by w_iq. L_iq is a complex NMSE; its gradient splits
+# between amplitude and phase and is dominated by whichever is currently worse. The student
+# converged to good phase and mediocre amplitude, which is a stationary point L_iq is happy
+# with. w_env breaks that tie by scoring amplitude on its own, with no phase component
+# (envelope() drops it), so it is the amplitude-side mirror of the existing w_phase.
+#
+# Why this beats distillation a priori: the teacher is not ground truth. Distilling its
+# envelope onto slots that have labels adds bias -- the minimiser of
+# L_iq + w*||env(x) - env(teacher)||^2 is not GT. That trade can still pay off (the teacher
+# output is smoother and easier to fit, the usual KD variance argument), but it can only be
+# judged against this run. If w_env alone closes the gap, the teacher is dead weight.
+#
+#   python scripts/train.py \
+#       --config configs/deep_interp_rx96a_3ch_wcbadl_env.yaml \
+#       --init-from inference_qc/checkpoints/wcbadl_rx96a_3ch/best.pt
+
+_base_: deep_interp_rx96a_3ch_wcbadl.yaml
+
+loss:
+  # Half of w_iq: envelope gets its own gradient without displacing the complex term that
+  # carries phase. Every term here is O(1)-normalised, so this reads as "half the authority
+  # of the labels", the same scale as w_coherence.
+  w_env: 0.5
+
+optim:
+  net_lr: 1.0e-4
+  max_steps: 40000
+
+runtime:
+  out_dir: runs/deep_interp_rx96a_3ch_wcbadl_env
+  wandb_run: rx96a_3ch_wcbadl_env

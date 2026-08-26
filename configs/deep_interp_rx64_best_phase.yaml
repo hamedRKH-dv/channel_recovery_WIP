@@ -1,0 +1,15 @@
+# Optional: canonical 64 recipe plus labelled phase term. Control is rx64_best itself.
+#
+#   python scripts/train.py --config configs/deep_interp_rx64_best.yaml \
+#       --init-from runs/deep_interp_rx96a_randmask_wcbadl_newfreeze/best.pt
+#   python scripts/train.py --config configs/deep_interp_rx64_best_phase.yaml \
+#       --init-from runs/deep_interp_rx96a_randmask_wcbadl_newfreeze/best.pt
+
+_base_: deep_interp_rx64_best.yaml
+
+loss:
+  w_phase: 0.5
+
+runtime:
+  out_dir: runs/deep_interp_rx64_best_phase
+  wandb_run: rx64_best_phase

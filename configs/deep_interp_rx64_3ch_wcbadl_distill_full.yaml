@@ -1,0 +1,25 @@
+# 64→128 3ch W-CBADL: distill branched_64's full complex field.
+# Same math as rx96a_3ch_wcbadl_distill_full. This task has GT on every hole.
+#   w_iq * missing_weight = 1.0  >=  w_teacher_env + w_teacher_iq = 1.0
+# Teacher is branched_64 (rx64 task), not branched_96.
+#
+# Kill if phase_rmse_missing rises while teacher_iq falls.
+# Keep if iq_missing beats the env-only 64 distill (when that exists) without
+# phase regression vs the 96→64 transfer baseline (~0.27 kit from96).
+#
+#   python scripts/train.py \
+#       --config configs/deep_interp_rx64_3ch_wcbadl_distill_full.yaml \
+#       --init-from runs/deep_interp_rx96a_3ch_wcbadl/best.pt
+#
+# Prefer this init once it exists:
+#       --init-from runs/deep_interp_rx96a_3ch_wcbadl_distill_full/best.pt
+
+_base_: deep_interp_rx64_3ch_wcbadl_distill.yaml
+
+loss:
+  w_teacher_env: 0.5
+  w_teacher_iq: 0.5
+
+runtime:
+  out_dir: runs/deep_interp_rx64_3ch_wcbadl_distill_full
+  wandb_run: rx64_3ch_wcbadl_distill_full

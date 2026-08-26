@@ -2,11 +2,14 @@
 #
 # Same architecture as P0b so Haar/CBAM weights load. Mask logits are (1,128)
 # on both sides; _pin_task_mask(rx64_to_128) overwrites them before training.
+# `--init-from` must skip mask_layer.* or it copies the 96 pin (the 2026-08-19
+# from96 run's summary is 96/128 active). Prefer configs/deep_interp_rx64_best.yaml
+# and init from randmask_wcbadl_newfreeze/best.pt.
+#
 # Half LR: fine-tune, not scratch. Control is P0b (same YAML without --init-from).
 #
-#   python scripts/train.py --config configs/deep_interp_rx64_randmask_wcbadl_from96.yaml \
-#       --init-from runs/deep_interp_rx96a_randmask_wcbadl/best.pt \
-#       --set runtime.wandb=true runtime.wandb_project=chanrec
+#   python scripts/train.py --config configs/deep_interp_rx64_best.yaml \
+#       --init-from runs/deep_interp_rx96a_randmask_wcbadl_newfreeze/best.pt
 
 _base_: deep_interp_rx64_randmask_wcbadl.yaml
 

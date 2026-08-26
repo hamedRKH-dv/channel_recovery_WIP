@@ -1,0 +1,31 @@
+# 128→256 densify, 3-angle W-CBADL, distilled from v17a (per-angle U-Net).
+#
+# v17a was trained envelope-first (fill_amp=0.35, neighbor=envelope, complex_weight=0).
+# It is a stronger odd-slot envelope teacher than production lerp (prod env NMSE 0.27
+# vs zero-fill 1.0; prod phase is below chance). Replace w_prod_env — do not stack both
+# or the student is pulled toward two different envelopes.
+#
+# w_teacher_iq stays 0: no odd-slot GT, and v17a itself did not use complex L2 on odds.
+# Phase stays with cycle + EI. Hidden evens stay with w_hidden vs GT — distill does not
+# touch them (would fight the only labelled term).
+#
+#   python scripts/train.py \
+#       --config configs/deep_interp_rx128_256_3ch_wcbadl_distill.yaml \
+#       --init-from inference_qc/checkpoints/wcbadl_rx128_256_prodenv/best.pt
+
+_base_: deep_interp_rx128_256_3ch_prodenv.yaml
+
+loss:
+  # Hard GT only exists on the hidden evens (odds are zeros in this freeze).
+  # w_hidden=1.0 is inherited and stays the strongest labelled term.
+  # Soft teacher is the only envelope signal on the never-measured odds.
+  teacher_ckpt: inference_qc/checkpoints/v17a
+  w_teacher_env: 0.5      # soft; below w_hidden so labelled evens stay in charge
+  w_teacher_iq: 0.0
+  teacher_decay_steps: 0
+  w_prod_env: 0.0
+  w_env: 0.0              # would train odd envelopes against literal zeros
+
+runtime:
+  out_dir: runs/deep_interp_rx128_256_3ch_wcbadl_distill
+  wandb_run: rx128_256_3ch_wcbadl_distill

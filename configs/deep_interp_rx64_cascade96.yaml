@@ -1,0 +1,47 @@
+# Cascade 64→96→128, one run: 96→128 frozen for 18k, then joint to 50k.
+#
+# Compose is the prediction. Keep the 64 evens, invent the 32 mids (n%4==1), feed that 96
+# into the newfreeze 96→128, which invents the 32 finals (n%4==3). Every loss term
+# (iq_missing, beam, coherence, kspace) scores that composed 128 against the freeze, so the
+# 128 GT reaches both halves without a second supervision path. Diagnostics split it:
+#   iq_mid   — the 32 mids  (stage 1's own output)
+#   cascade  — the 32 finals (stage 1's mids, judged through stage 2)
+#   iq_missing = energy-weighted blend of the two
+#
+# Why frozen first, then joint: newfreeze was fitted on *measured* 96-channel inputs and
+# scores 0.212 on the finals there, but 0.478 when a third of its aperture is synthesised.
+# Unfreezing at step 0 would spend that pretrained net on garbage input; never unfreezing
+# leaves it permanently out of distribution. Freeze while stage 1 becomes worth listening
+# to, then let stage 2 adapt to what it actually receives. Its LR re-ramps over
+# optim.warmup_steps at the unfreeze so the first joint step does not undo the pretraining.
+#
+# w_cascade=0: the finals are already in iq_missing. Raise it only to deliberately
+# overweight them relative to the mids.
+#
+# mask_policy=fixed is required, not a preference: a random 64 can include n%4==3, which is
+# stage 2's hole, and then the graph is not a 64→96 at all. This gives up the layout
+# robustness of rx64_best -- the cost of making the cascade well-posed.
+#
+#   python scripts/train.py --config configs/deep_interp_rx64_cascade96.yaml \
+#       --init-from runs/deep_interp_rx96a_randmask_wcbadl_newfreeze/best.pt
+#
+# Kill if rf_nmse_missing does not beat rx64_best, or if `cascade` jumps and stays up after
+# step 18000 (the unfreeze wrecked stage 2 -- lower optim.net_lr or raise warmup_steps).
+
+_base_: deep_interp_rx64_best.yaml
+
+data:
+  mask_policy: fixed
+
+loss:
+  cascade_ckpt: runs/deep_interp_rx96a_randmask_wcbadl_newfreeze/best.pt
+  cascade_unfreeze_step: 18000
+  w_cascade: 0.0
+
+optim:
+  max_steps: 50000
+  warmup_steps: 1000     # also the stage-2 re-ramp length at the unfreeze
+
+runtime:
+  out_dir: runs/deep_interp_rx64_cascade96
+  wandb_run: rx64_cascade96

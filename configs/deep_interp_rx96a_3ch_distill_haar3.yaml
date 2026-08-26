@@ -1,0 +1,23 @@
+# Final 96→128 KD: 3-level Haar W-CBADL student, same distill_full losses, friend teacher.
+#
+# Why this and not another Huber/branched mix: the 2-level student already copied teacher
+# env+IQ (distill_full iq_missing 0.288, teacher_env 0.057). Residual gap is capacity at
+# coarse envelope, not the loss. One extra DWT keeps Haar phase; new enc2/bot start random;
+# enc0/enc1/dec*/head --init-from the 2-level distill_full body.
+#
+# Kill if val iq_missing is not < 0.280 by step 15000, or env vs GT rises vs distill_full
+# (0.145). Then the 2-level full-KD ckpt is the product.
+#
+#   python scripts/train.py \
+#       --config configs/deep_interp_rx96a_3ch_distill_haar3.yaml \
+#       --init-from runs/deep_interp_rx96a_3ch_wcbadl_distill_full/best.pt
+
+_base_: deep_interp_rx96a_3ch_wcbadl_distill_full.yaml
+
+net:
+  wavelet_levels: 3
+
+runtime:
+  out_dir: runs/deep_interp_rx96a_3ch_distill_haar3
+  wandb_run: rx96a_3ch_distill_haar3
+  best_metric: iq_missing

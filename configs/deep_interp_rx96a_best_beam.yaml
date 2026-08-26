@@ -1,0 +1,24 @@
+# EPFL / SPIE 2025–26: same W-CBADL body, 4× image-domain DAS term.
+#
+# Papers: TCI 2025 model-based RF+image loss; SPIE 2026 beamforming-domain loss.
+# Channel IQ stays the headline (w_iq=1). w_beam was 0.25 because pitch/fs are assumed;
+# this arm asks whether the published image term still helps under those assumptions.
+# Control: configs/deep_interp_rx96a_best.yaml (identical except w_beam).
+# Init from the verified 96 weights — body shapes match. Fine-tune LR, not scratch:
+# 2e-4 / 30k is the from-scratch recipe and would wash out the warm start.
+#
+#   python scripts/train.py --config configs/deep_interp_rx96a_best_beam.yaml \
+#       --init-from runs/deep_interp_rx96a_randmask_wcbadl_newfreeze/best.pt
+
+_base_: deep_interp_rx96a_best.yaml
+
+loss:
+  w_beam: 1.0
+
+optim:
+  net_lr: 1.0e-4
+  max_steps: 20000
+
+runtime:
+  out_dir: runs/deep_interp_rx96a_best_beam
+  wandb_run: rx96a_best_beam

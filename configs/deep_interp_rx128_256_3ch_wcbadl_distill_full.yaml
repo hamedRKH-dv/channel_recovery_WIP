@@ -1,0 +1,28 @@
+# 128→256: full v17a distill, no prod weak-sup.
+#
+# Odds have no GT. Prod envelope copied the student (prodenv collapse) and its
+# phase is below chance. v17a is the teacher: envelope + complex IQ on odds only
+# (engine already masks to never-measured slots). Hidden evens stay w_hidden vs GT.
+# Cycle+EI stay as operator phase; they do not use prod.
+#
+# Init from the 96 3ch body, NOT prodenv/best.pt — that checkpoint is already a
+# prod-copier and is why prod "dominates" even when w_prod_env=0.
+#
+# Kill if nmse_hidden_evens → 0 or iq_missing > 1e3.
+# Keep if teacher_iq/teacher_env fall and hidden evens stay ~0.28–0.32.
+#
+#   python scripts/train.py \
+#       --config configs/deep_interp_rx128_256_3ch_wcbadl_distill_full.yaml \
+#       --init-from runs/deep_interp_rx96a_3ch_wcbadl/best.pt
+
+_base_: deep_interp_rx128_256_3ch_wcbadl_distill.yaml
+
+loss:
+  w_prod_env: 0.0
+  w_env: 0.0
+  w_teacher_env: 0.5
+  w_teacher_iq: 0.5
+
+runtime:
+  out_dir: runs/deep_interp_rx128_256_3ch_wcbadl_distill_full
+  wandb_run: rx128_256_3ch_wcbadl_distill_full

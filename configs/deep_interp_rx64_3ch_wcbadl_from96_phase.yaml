@@ -1,0 +1,35 @@
+# E4p — A2 (64→128, 3-angle, warm-started) plus the labelled phase term. Control = A2 itself.
+#
+# WHY THIS PAIR EXISTS. On 128→256 the odd slots have no labels, so odd-slot phase error is
+# unmeasurable there -- every phase number on that line is agreement with a teacher whose own
+# phase is below chance. rx64→128 is the SAME 2x interleaved operator WITH real labels
+# (NEXT.md §9), so it is the only place the question "does a phase term actually fix phase?"
+# has an answer. Run configs/deep_interp_rx64_3ch_wcbadl_from96.yaml unmodified as the
+# control, then this file. Same warm start, same 30k budget, same val_every -- the only delta
+# is w_phase, which is the entire point of running two.
+#
+# The bar is E4p vs E4c on phase_rmse_missing_rad at matched steps, with rf_nmse_missing not
+# regressing beyond noise. The single-angle references (supervised randmask 1.175 rad, prod
+# 1.670, random pi/sqrt(3) = 1.814) are context only -- a 3-angle warm-started run should land
+# under 1.175 with or without this term, so beating that number proves nothing about w_phase.
+#
+# w_phase=0.5 is higher than the 0.25 the densify arms use: here it scores every missing
+# channel against real GT rather than a hidden-even subset, so it is a first-class data term.
+#
+# If this fails to move phase_rmse, the escalation is the magnitude/phase head (NEXT.md §5),
+# or perp-loss's |pred|*sin(dphi) form -- which weights by PREDICTION amplitude and so can be
+# gamed by attenuating the output, the reason 1-cos was chosen first.
+#
+#   python scripts/train.py --config configs/deep_interp_rx64_3ch_wcbadl_from96.yaml \
+#       --init-from runs/deep_interp_rx96a_3ch_wcbadl/best.pt            # E4c, control
+#   python scripts/train.py --config configs/deep_interp_rx64_3ch_wcbadl_from96_phase.yaml \
+#       --init-from runs/deep_interp_rx96a_3ch_wcbadl/best.pt            # E4p, this file
+
+_base_: deep_interp_rx64_3ch_wcbadl_from96.yaml
+
+loss:
+  w_phase: 0.5
+
+runtime:
+  out_dir: runs/deep_interp_rx64_3ch_wcbadl_from96_phase
+  wandb_run: rx64_3ch_wcbadl_from96_phase

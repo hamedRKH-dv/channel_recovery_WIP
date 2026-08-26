@@ -1,0 +1,73 @@
+# EA — the combined arm. Every mechanism that measurement or a prior run justifies, at once.
+#
+# E1/E2/E3 are clean one-factor ablations. THIS config is not: it is the kitchen sink, built
+# for the best number rather than for attribution. Read it against E1 to see what the extras
+# bought, and never quote it as evidence for any single term.
+#
+# What is stacked here, and the specific evidence for each:
+#
+#  1. net.prod_init=true — reconstruct() seeds the odd holes with the prod fill and the net
+#     writes a residual on top (dc_mode=replace adds its output to the already-filled sparse
+#     tensor). NEXT.md §2C calls residual-on-prod the highest-ceiling option available: the
+#     model starts at prod's SSIM 0.888 instead of synthesising a field from zeros. Note for
+#     wcbadl the zero-init of the last conv is a no-op (head is None), so step 0 is
+#     prod + small noise rather than exactly prod. The gate in _maybe_fill_prod_odds is
+#     even-measured/odd-holes, so the cycle pass (odd-keep) correctly skips the fill.
+#
+#  2. w_prod_env=1.0 with prod_tau=0.05 — hinged ENVELOPE anchor on the odd slots. Prod's
+#     envelope is informative (NMSE 0.269 vs 1.0 zero-fill on labelled frames) while its phase
+#     is below chance (cos -0.04 vs a -0.00 random control), so the anchor takes the amplitude
+#     and refuses the phase. The hinge makes it a bound rather than a target, and its job here
+#     is to stop the d3pp1 magnitude runaway (iq_missing 1.6e17) rather than to pull.
+#     Measured at step 3 of a smoke run: raw envelope err 0.245, so the hinge IS active at
+#     the start -- prod_init does not begin AT prod, because dc_mode=replace adds the net's
+#     output to the prod-filled tensor and wcbadl's last conv is not zero-initialised.
+#     It still begins far closer than E1 does from zeros (E1 step 3: 0.672).
+#
+#  3. w_cycle=0.25 + w_ei=0.5 — the only phase supervision available on the odds, and the only
+#     route to super-Nyquist content. Both reference the measurement operator, not a teacher.
+#     Independent support: Equivariant Splitting (arXiv 2510.00929, Oct 2025) proves a
+#     splitting loss plus equivariance reaches the supervised MMSE minimiser for a single
+#     incomplete operator, which is precisely w_hidden + w_ei. Their own negative control is
+#     our operator (every-other-column inpainting is near-equivariant and degrades), which is
+#     why T1 is an ODD shift and why the external envelope anchor is carrying real weight.
+#
+#  4. w_phase=0.25 — amplitude-weighted cos(phase error) against REAL ground truth. On the 256
+#     grid this self-restricts to the hidden evens at no extra cost: the term weights by the
+#     TARGET envelope, and the odd slots of gt are literal zeros in this freeze, so they get
+#     weight 0 and contribute nothing. It is therefore a genuine labelled phase term on the
+#     only channels that have labels, and it is blind to amplitude, so it attacks the
+#     envelope-matched-phase-wrong failure that w_hidden's L2 tolerates and that killed D2
+#     (coherence 0.013). Established practice for complex regression: see perp-loss
+#     (Terpstra et al., Med Image Anal 2022) on complex L2's magnitude/phase bias.
+#
+#  5. w_hidden=1.0 (inherited) — real-GT L2 on the hidden evens. Kept as the data anchor A3's
+#     header insists on; never zero this without another data term.
+#
+# READ cos_odds_vs_prod DIFFERENTLY HERE THAN IN E1. Without prod_init the output starts
+# unrelated to prod and the diagnostic sits at chance (E1 step 3: -0.0026, phase_rmse 1.8173
+# ~ pi/sqrt(3)), so any rise is a leak. With prod_init the output starts AS prod and the
+# diagnostic is high by construction (step 3: 0.764) -- what matters is that it FALLS as
+# cycle/EI move the phase off the interpolant. Flat-high here means the residual never learned
+# anything and this arm has quietly reproduced D3 (ssim_net_vs_prod 0.955, parity, not a win).
+#
+# Deliberately still OFF, because gt's odd slots are zeros and these terms read all channels:
+# w_beam (gt B-mode is the sparse grating-lobe image), w_coherence and w_kspace (both computed
+# across the full 256 aperture, half of which is zero). Turning any of them on trains against
+# a corrupted target. w_iq stays 0 for the same reason.
+#
+#   python scripts/train.py --config configs/deep_interp_rx128_256_3ch_prodenv_all.yaml \
+#       --init-from runs/deep_interp_rx96a_3ch_wcbadl/best.pt
+
+_base_: deep_interp_rx128_256_3ch_prodenv.yaml
+
+net:
+  prod_init: true
+
+loss:
+  prod_tau: 0.05        # a guard, not a target -- prod_init already starts at the anchor
+  w_phase: 0.25         # real-GT phase on the hidden evens (auto-scoped, see 4 above)
+
+runtime:
+  out_dir: runs/deep_interp_rx128_256_3ch_prodenv_all
+  wandb_run: rx128_256_3ch_prodenv_all

@@ -1,0 +1,67 @@
+# A1 — 96→128, three-angle fusion, W-CBADL. The anchor of the 3-angle chain.
+#
+# Why this configuration, from the 30-run sweep:
+#
+#   * net.arch=wcbadl is the only rx96a variant with a cleanly monotone curve. It reached
+#     corr 0.8771 / rf_nmse_missing 0.2529 and was still creeping down at step 30000, while
+#     plain `dilated` peaked at 0.2573 near step 14.5k and then overfit back to 0.2632.
+#     Hence wcbadl, and hence max_steps well past 30k — the winning run had not converged.
+#
+#   * Every single-angle rx96a variant landed in corr 0.860–0.877 / PSNR 23.5–23.7 dB. An
+#     0.01 spread across eight architectural and loss variations is noise around a ceiling
+#     at rf_nmse ≈ 0.25. More single-angle variants cannot pay off; the only way past the
+#     ceiling is to add information that is not in a single frame. Three steering angles of
+#     the SAME physical shot is exactly that: the same scatterer appears in all three at a
+#     predictable angle-dependent shift, so gap channels become cross-determined rather than
+#     interpolated. That is the one hypothesis in this file that is not a re-roll of noise.
+#
+#   * mask_policy=random (fresh AFE-legal layout each step) carried the winning run; eval
+#     stays pinned to the shipped rx96a layout.
+#
+# Warm start (strongly recommended — see the run command below). --init-from is shape
+# tolerant: it loads every key whose shape matches and skips the rest. Going from the
+# single-angle wcbadl checkpoint to this one, only enc0's first conv (in_ch 3→7) and head
+# (out_ch 2→6) mismatch; the whole encoder/bottleneck/decoder transfers. The sweep already
+# showed transfer dominates every loss tweak (rx64: 0.863 warm-started vs 0.688 scratch),
+# so paying for a scratch run here is the expensive way to get a worse number.
+#
+# Tensor contract: [B, 6, T, 128] = [I₀,Q₀,I₁,Q₁,I₂,Q₂] for Zero/Neg/Pos. One rx96a mask
+# covers all three angles (one array, one firing pattern). Losses and metrics fold the
+# stack to [3B, 2, T, 128], so every reported number stays directly comparable with the
+# single-angle runs.
+#
+# Cost / limits: 22 141 aligned triples vs ~67 k single frames, and ~3× activation memory.
+# Requires all three angles at inference — this model cannot serve zero-angle-only capture.
+#
+#   python scripts/train.py --config configs/deep_interp_rx96a_3ch_wcbadl.yaml \
+#       --init-from runs/deep_interp_rx96a_randmask_wcbadl/best.pt
+
+_base_: deep_interp_rx96a_randmask.yaml
+
+data:
+  source: deep_interp_3ch
+
+net:
+  arch: wcbadl
+  n_angles: 3
+
+loss:
+  # The complex terms fold angles into the batch, so each costs 3× a single-angle step.
+  # w_beam stays low for the reason the single-angle configs give (pitch/fs unconfirmed);
+  # the channel-domain metrics are the headline, not B-mode.
+  w_beam: 0.25
+  w_coherence: 0.5
+
+optim:
+  # The single-angle wcbadl run was still improving at 30k with no late degradation, so the
+  # 30k budget was the binding constraint, not overfitting. Extend it.
+  max_steps: 60000
+  # Fine-tune LR: this run starts from a converged body, not from noise. Drop to scratch LR
+  # (2.0e-4) only if you deliberately run it without --init-from.
+  net_lr: 1.0e-4
+  accum_steps: 4          # effective batch 32 at batch_size 8
+
+runtime:
+  out_dir: runs/deep_interp_rx96a_3ch_wcbadl
+  wandb: true
+  wandb_run: rx96a_3ch_wcbadl

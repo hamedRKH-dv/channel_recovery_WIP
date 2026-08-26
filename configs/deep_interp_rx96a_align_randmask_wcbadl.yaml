@@ -1,0 +1,28 @@
+# Missing 2×2 cell: W-CBADL + moveout align + random masks.
+#
+# Dilated already ran this 2×2 and align did not leave the 0.86–0.877 corr band.
+# W-CBADL is the only body that trains monotone on this freeze; this asks whether the
+# extra lag-1 coherence (~0.24 → ~0.32) is usable once the backbone is not overfitting.
+#
+# Control: configs/deep_interp_rx96a_randmask_wcbadl.yaml (identical except align_moveout).
+# Single-angle only — align_moveout is rejected when net.n_angles > 1.
+#
+# Warm-start from the winning body. align_cos/align_sin are new buffers; --init-from skips
+# them. enc0 and head shapes match (in_ch=3, out_ch=2), so the whole W-CBADL body loads.
+#
+#   python scripts/train.py --config configs/deep_interp_rx96a_align_randmask_wcbadl.yaml \
+#       --init-from runs/deep_interp_rx96a_randmask_wcbadl/best.pt
+
+_base_: deep_interp_rx96a_randmask_wcbadl.yaml
+
+net:
+  align_moveout: true
+
+optim:
+  net_lr: 1.0e-4
+  max_steps: 60000
+
+runtime:
+  out_dir: runs/deep_interp_rx96a_align_randmask_wcbadl
+  wandb: true
+  wandb_run: rx96a_align_randmask_wcbadl

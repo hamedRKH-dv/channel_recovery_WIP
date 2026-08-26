@@ -1,0 +1,19 @@
+# Xiao-style branched U-Net, single-angle (the per-angle branch of TUFFC 2024).
+#
+# Fast 96 test under one-angle capture. The paper's 3-angle fuse is
+# configs/deep_interp_rx96a_3ch_branched.yaml. Cannot --init-from W-CBADL.
+#
+#   python scripts/train.py --config configs/deep_interp_rx96a_branched.yaml
+
+_base_: deep_interp_rx96a_best.yaml
+
+net:
+  arch: branched
+
+optim:
+  max_steps: 20000
+  net_lr: 1.0e-4
+
+runtime:
+  out_dir: runs/deep_interp_rx96a_branched
+  wandb_run: rx96a_branched

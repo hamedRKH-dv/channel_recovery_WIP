@@ -1,0 +1,23 @@
+# 128→256 densify, width-24 W-CBADL (0.45M vs 1.81M), env-only KD from v17a.
+#
+# Same losses as deep_interp_rx128_256_3ch_wcbadl_distill.yaml. Scratch: a width-48
+# body does not load. 1 Haar level is not implemented (WCBADLBody is 2 or 3 only).
+#
+# Kill if by step 10k: teacher_env is not < 0.064 (width-48 distill), or
+# nmse_hidden_evens is worse than 0.318, or iq_missing > 1e3.
+# Bar is matching the 1.8M student's envelope copy, not beating 96.
+#
+#   python scripts/train.py --config configs/deep_interp_rx128_256_3ch_wcbadl_distill_w24.yaml
+
+_base_: deep_interp_rx128_256_3ch_wcbadl_distill.yaml
+
+net:
+  width: 24
+
+optim:
+  max_steps: 20000
+  net_lr: 1.0e-4
+
+runtime:
+  out_dir: runs/deep_interp_rx128_256_3ch_wcbadl_distill_w24
+  wandb_run: rx128_256_3ch_wcbadl_distill_w24
